@@ -1,0 +1,209 @@
+THIRD-PARTY SOFTWARE AND DATA NOTICES
+=====================================
+Local Space 3D Simulation, Build 2026_11_29 (v1.0.0)
+Prepared: 2026-11-29
+
+This source release does not bundle Python, a virtual environment, a frozen
+executable, or installed Python packages. requirements.txt instructs pip to
+obtain the Python dependencies separately. requirements.txt states minimum
+versions; pip installs the newest compatible versions available at
+installation time. The versions named below are those the release was tested
+with.
+
+This release DOES bundle:
+(a) hidapi.dll (v0.15.0, 64-bit Windows) for optional 3Dconnexion SpaceMouse
+    support on Windows, redistributed under the BSD-3-Clause license option
+    of libusb/hidapi (Section 2 below), and
+(b) compiled astronomical reference datasets in data/ derived from public
+    scientific archives (Section 4 below).
+
+These identification notices do not replace the license files accompanying
+installed packages and their embedded components. Dependency, library, and
+data licenses are separate from the Apache-2.0 license of the original
+Local Space 3D Simulation source code and support files.
+
+
+1. DIRECT PYTHON DEPENDENCIES (installed via pip from requirements.txt)
+
+PySide6 6.12.0 / Qt for Python (requirement: PySide6>=6.6.0)
+Purpose: graphical user interface (Qt Core, Gui, Widgets, OpenGLWidgets),
+menus, dialogs, 2D HUD overlay, and window management.
+Open-source package metadata identifies:
+LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only.
+Commercial licensing is also available from Qt. Individual Qt modules and
+embedded third-party components can have additional or different terms.
+The PySide6 package also installs PySide6_Essentials and PySide6_Addons
+(including Qt WebEngine with Chromium components), which Local Space 3D
+Simulation does not use but which carry their own license terms.
+Project: https://doc.qt.io/qtforpython-6/
+Licenses: https://doc.qt.io/qtforpython-6/licenses.html
+This project does not relicense Qt, PySide6, or Shiboken.
+
+PyOpenGL 3.1.10 (requirement: PyOpenGL>=3.1.7)
+Purpose: hardware-accelerated 3D OpenGL rendering (GLSL shaders, VBO/IBO
+star billboards, 3D star spheres, Galactic grid, trails, PBO frame capture).
+License: BSD-3-Clause (with retained third-party notices for wrapper code).
+Project: https://pyopengl.sourceforge.net/
+License: https://github.com/mcfletch/pyopengl/blob/master/license.txt
+
+NumPy 2.4.6 (requirement: numpy>=1.24.0)
+Purpose: vectorized astrometric coordinate transformations, 6D kinematics,
+Galactic potential propagation, projection math, and GPU vertex buffers.
+Project code: BSD-3-Clause. Binary distributions can include additional
+components with their own licenses (for example BLAS/runtime libraries);
+the package metadata lists BSD-3-Clause AND 0BSD AND MIT AND Zlib AND
+CC0-1.0.
+Project: https://numpy.org/
+License: https://github.com/numpy/numpy/blob/main/LICENSE.txt
+Consult the installed wheel's licenses for the exact bundled components.
+
+Pillow 13.0.0 (requirement: Pillow>=10.0.0)
+Purpose: image compositing and frame conversion during MP4 video recording.
+License: MIT-CMU (Historical Permission Notice and Disclaimer / MIT-CMU).
+Binary wheels may include image codec libraries (such as zlib, libjpeg,
+libpng, etc.) under their own permissive licenses.
+Project: https://python-pillow.org/
+License: https://github.com/python-pillow/Pillow/blob/main/LICENSE
+
+imageio-ffmpeg 0.8.1 (requirement: imageio-ffmpeg>=0.4.9)
+Purpose: MP4 (H.264) video encoding backend for full-GUI video recording.
+Wrapper license: BSD-2-Clause.
+Project: https://github.com/imageio/imageio-ffmpeg
+License: https://github.com/imageio/imageio-ffmpeg/blob/master/LICENSE
+IMPORTANT NOTE ON FFMPEG: Binary wheels of imageio-ffmpeg bundle a
+precompiled FFmpeg executable (and codecs such as libx264), which are
+licensed separately under LGPL/GPL terms. Consult the license files inside
+the installed imageio_ffmpeg package directory if you redistribute an
+installed environment or binary bundle.
+
+
+2. BUNDLED NATIVE LIBRARY (hidapi.dll)
+
+HIDAPI 0.15.0 (libusb/hidapi, 64-bit Windows DLL: hidapi.dll)
+Purpose: direct USB HID polling of 3Dconnexion SpaceMouse 6DOF controllers
+via Python ctypes on Windows without requiring external SDKs or C compilers.
+Project: https://github.com/libusb/hidapi
+License selection: HIDAPI is tri-licensed (GPLv3, BSD-3-Clause, or original
+HIDAPI license). This project redistributes hidapi.dll under the
+BSD-3-Clause license option (LICENSE-bsd.txt):
+
+--- BEGIN HIDAPI BSD-3-CLAUSE LICENSE (LICENSE-bsd.txt) ---
+Copyright (c) 2010, Alan Ott, Signal 11 Software
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice,
+  this list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of Signal 11 Software nor the names of its contributors
+  may be used to endorse or promote products derived from this software
+  without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+--- END HIDAPI BSD-3-CLAUSE LICENSE ---
+
+
+3. RUNTIME AND INDIRECT DEPENDENCIES
+
+Python 3.10 or newer and its standard library are installed separately
+(developed and tested with 64-bit CPython 3.11.4).
+License information: https://docs.python.org/3/license.html
+Virtual environment documentation: https://docs.python.org/3/library/venv.html
+
+pip can install further indirect packages (for example shiboken6,
+PySide6_Essentials, PySide6_Addons, and platform runtime components). Binary
+wheels may also contain graphics, codec, font, or compiler-runtime
+libraries. This document is not a complete software bill of materials. The
+minimum version requirements in requirements.txt do not freeze any
+components. Use the resolved environment's distribution metadata and license
+files when inventorying an installation (for example: python -m pip list,
+and the license files in the environment's site-packages folder).
+
+If redistributing an installed virtual environment or a frozen executable,
+inventory the actual bundled software and meet all applicable redistribution
+requirements, including LGPL/GPL requirements of Qt/PySide6 and FFmpeg. The
+source release and installation instructions in README_EN.txt /
+README_GER.txt are not themselves such a binary Python distribution.
+
+
+4. ASTRONOMICAL CATALOGS AND ONLINE DATA SERVICES
+
+A. ESA Gaia Data Release 3 (Gaia DR3)
+Used in: data/local_stars_150ly.json.gz and optional live catalog expansion
+via Gaia DR3 TAP mirrors (NOIRLab Astro Data Lab, ESA Gaia Archive, CDS
+VizieR).
+Required ESA/DPAC Acknowledgment:
+"This work has made use of data from the European Space Agency (ESA) mission
+Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data
+Processing and Analysis Consortium (DPAC,
+https://www.cosmos.esa.int/web/gaia/dpac/consortium). Funding for the DPAC
+has been provided by national institutions, in particular the institutions
+participating in the Gaia Multilateral Agreement."
+Reference: Gaia Collaboration, Vallenari, A., et al. (2023), "Gaia Data
+Release 3: Summary of the content and survey properties", Astronomy &
+Astrophysics, 674, A1. https://doi.org/10.1051/0004-6361/202243940
+
+B. HYG Database v4.0 (Hipparcos, Yale Bright Star, and Gliese Compilation)
+Author: David Nash / AstroNexus
+Project: https://codeberg.org/astronexus/hyg
+Archived mirror: https://github.com/astronexus/HYG-Database
+License: Creative Commons Attribution-ShareAlike 4.0 International
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+Modifications made: Filtered to stars within 150.5 light-years, cross-
+matched by Hipparcos ID and sky coordinates against ESA Gaia DR3 to enrich
+proper names, Bayer/Flamsteed designations, HD/HIP/Gliese IDs, spectral
+classifications, and bright stars missing from Gaia DR3, and serialized as
+gzip-compressed JSON in data/local_stars_150ly.json.gz. In accordance with
+CC BY-SA 4.0, data/local_stars_150ly.json.gz is shared under CC BY-SA 4.0.
+
+C. NASA Exoplanet Archive (Planetary Systems Composite Parameters: pscomppars)
+Used in: data/exoplanets_local.json.gz and optional live exoplanet sync.
+Required NASA Acknowledgment:
+"This research has made use of the NASA Exoplanet Archive, which is operated
+by the California Institute of Technology, under contract with the National
+Aeronautics and Space Administration under the Exoplanet Exploration
+Program."
+Portal: https://exoplanetarchive.ipac.caltech.edu/
+
+D. SIMBAD Astronomical Database (CDS, Strasbourg, France)
+Used optionally when looking up individual stars by name via SIMBAD TAP.
+Portal: https://simbad.cds.unistra.fr/simbad/
+
+E. Curated Astrophysical Reference Notes
+The description for Gaia DR3 5544743925212648320 (WD 0810-353) cites:
+J. D. Landstreet, E. Villaver & S. Bagnulo (2023), "Not so fast, not so
+furious: just magnetic", The Astrophysical Journal, 952(2), 129.
+https://doi.org/10.3847/1538-4357/acdac8
+
+
+5. HARDWARE, MANUALS, AND TRADEMARKS
+
+3Dconnexion and SpaceMouse are trademarks of 3Dconnexion. No proprietary
+3Dconnexion software, driver, or SDK is bundled with this application.
+
+Future manuals (User Manual / Quick Reference Guide), if released, and their
+original illustrations are licensed separately under CC BY-NC-ND 4.0 as
+specified in NOTICE:
+https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en
+The software's Apache-2.0 license does not override that manual license.
+
+No rights in third-party trademarks or external archives are granted by this
+notice. This project does not claim endorsement by ESA, NASA, CDS,
+AstroNexus, 3Dconnexion, software providers, AI providers, or dependency
+authors.

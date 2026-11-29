@@ -1,0 +1,69 @@
+Local Space 3D Simulation
+Build 2026_11_29 (v1.0.0)
+Copyright (c) 2026 Michael Hunnekuhl
+Contact: michael_hunnekuhl@web.de
+
+CODE AND SUPPORT FILES
+The original application source code (main.py and the local_space package),
+the Windows installation and start files (setup_venv.bat,
+start_local_space.bat), the README files (README_EN.txt, README_GER.txt),
+the requirements list (requirements.txt), and the citation metadata
+(CITATION.cff) are released under the Apache License, Version 2.0.
+See LICENSE for the complete terms.
+SPDX identifier: Apache-2.0.
+
+BUNDLED THIRD-PARTY NATIVE LIBRARY
+The Windows 64-bit dynamic link library hidapi.dll (libusb/hidapi v0.15.0)
+is bundled in the release folder to enable direct 3Dconnexion SpaceMouse
+support on Windows without requiring additional SDKs. hidapi.dll is NOT
+covered by the Apache-2.0 license of the application code; it is
+redistributed under the BSD-3-Clause license option provided by the HIDAPI
+project. See THIRD_PARTY_NOTICES.txt for the full copyright notice and
+license text.
+
+BUNDLED ASTRONOMICAL CATALOG DATA
+The bundled catalog files in the data/ folder (local_stars_150ly.json.gz
+and exoplanets_local.json.gz) are compiled from public astronomical
+archives and retain their respective source attributions and license terms:
+- ESA Gaia Data Release 3 (Gaia DR3): open scientific data from the
+  European Space Agency (ESA) mission Gaia, processed by DPAC.
+- HYG Database v4.0 (David Nash / AstroNexus; compiling Hipparcos, Yale
+  Bright Star, and Gliese catalogs): licensed under Creative Commons
+  Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). Because
+  data/local_stars_150ly.json.gz incorporates stellar names, identifiers,
+  spectral classifications, and bright stars derived from HYG v4.0, that
+  compiled star catalog file is shared under CC BY-SA 4.0 (not Apache-2.0).
+  License: https://creativecommons.org/licenses/by-sa/4.0/
+- NASA Exoplanet Archive (pscomppars table, Caltech/IPAC for NASA): public
+  scientific data; see THIRD_PARTY_NOTICES.txt for required acknowledgments.
+
+MANUALS
+A Quick Reference Guide and/or User Manual is not yet included in this
+release and may be provided separately in future releases. Any such future
+manuals and their original illustrations are licensed separately under
+Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International
+(CC BY-NC-ND 4.0), unless the document itself states otherwise. The
+Apache-2.0 grant for code does not relicense those documents.
+Author: Michael Hunnekuhl.
+License overview: https://creativecommons.org/licenses/by-nc-nd/4.0/
+Legal terms: https://creativecommons.org/licenses/by-nc-nd/4.0/legalcode.en
+Underlying third-party rights are not changed by this notice.
+
+DEVELOPMENT ATTRIBUTION
+Developed by Michael Hunnekuhl.
+The following AI assistant was used during the development of the code and
+documentation:
+- Build 2026_11_29 (v1.0.0): Google Antigravity (Gemini).
+
+RELEASE HISTORY
+Build 2026_11_29 (v1.0.0) is the first published release of Local Space 3D
+Simulation.
+
+Third-party software, libraries, and astronomical catalogs retain their own
+licenses and notices; see THIRD_PARTY_NOTICES.txt. 3Dconnexion, SpaceMouse,
+ESA Gaia, Hipparcos, SIMBAD, and NASA Exoplanet Archive are named only to
+describe supported hardware and astronomical data sources. This project is
+not an official or endorsed product of any hardware vendor, space agency,
+software provider, AI provider, or dependency maintainer.
+This NOTICE provides attribution and license scope information; it does
+not modify the Apache License 2.0 or any third-party license.
