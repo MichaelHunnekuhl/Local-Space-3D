@@ -16,7 +16,7 @@ An interactive, hardware-accelerated Python 3D flight simulation and astrophysic
 
 ### Download (Ready-to-Install Package)
 
-* **Direct ZIP Download:** [**`local_space.zip` (Latest Release v1.2.0)**](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest/download/local_space.zip)
+* **Direct ZIP Download:** [**`local_space.zip` (Latest Release v1.2.0)**](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest/download/local_space_v1.2.0.zip)
 * **All Releases & Notes:** [GitHub Releases](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest)
 
 > The ZIP archive contains all application files, bundled quality-filtered 200 ly astronomical catalogs (`data/`), Windows setup/start scripts, documentation (incl. the test report), regression tests (`tests/`), the catalog cleanup script with reference data and change log (`tools/`), and `hidapi.dll` for 3Dconnexion SpaceMouse on Windows — everything except the local Python `.venv` environment created automatically on installation.
@@ -105,7 +105,7 @@ Eine interaktive, hardwarebeschleunigte Python-3D-Flugsimulation und astrophysik
 
 ### Download (Fertiges Installationspaket)
 
-* **Direkter ZIP-Download:** [**`local_space.zip` (Aktuelles Release v1.2.0)**](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest/download/local_space.zip)
+* **Direkter ZIP-Download:** [**`local_space.zip` (Aktuelles Release v1.2.0)**](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest/download/local_space_v1.2.0.zip)
 * **Alle Releases & Hinweise:** [GitHub Releases](https://github.com/MichaelHunnekuhl/Local-Space-3D/releases/latest)
 
 > Das ZIP-Archiv enthält alle Programmdateien, die mitgelieferten qualitätsbereinigten 200-Lj-Stern- und Exoplanetenkataloge (`data/`), Windows-Installations- und Startdateien, die Dokumentation (inkl. Prüfbericht), Regressionstests (`tests/`), das Skript der Katalogbereinigung mit Referenzdaten und Änderungsprotokoll (`tools/`) sowie `hidapi.dll` für die 3Dconnexion SpaceMouse unter Windows – alles bis auf die lokale Python-Umgebung `.venv`, die bei der Installation automatisch angelegt wird.
