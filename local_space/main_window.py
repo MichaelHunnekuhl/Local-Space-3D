@@ -11,9 +11,12 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
 
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QLocale, QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QColor, QImage, QKeyEvent, QKeySequence, QPainter
 from PySide6.QtWidgets import (
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QApplication,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -43,9 +46,20 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__
+from .analysis import (
+    COLOR_MODES,
+    PROGENITOR_MODES,
+    classify_remnant_candidates,
+    compute_sun_approach,
+    simulate_sun_approach,
+    rv_warning_reason,
+    sun_approach_defined,
+)
+from .analysis_panel import AnalysisPanel
 from .astrometry import PC_TO_LY, SPECTRAL_CLASSES
 from .camera import SpaceCamera
 from .catalog import ExoplanetRecord, LocalSpaceCatalog, StarRecord
+from .diagrams import DiagramsDialog
 from .dialogs import (
     DisplaySettingsDialog,
     ExoplanetSyncDialog,
@@ -75,8 +89,8 @@ ENCOUNTER_PRESETS: List[Tuple[str, float, str]] = [
     ("enc_ross248", 38000.0, "ross_248"),
     ("enc_gliese445", 46000.0, "gliese_445"),
     ("enc_sirius", 62000.0, "sirius_a"),
-    ("enc_scholz", -68000.0, "scholzs_star"),
-    ("enc_gliese710", 1290000.0, "gliese_710"),
+    ("enc_scholz", -78400.0, "scholzs_star"),
+    ("enc_gliese710", 1296000.0, "gliese_710"),
 ]
 
 
@@ -84,12 +98,58 @@ class _NumericTreeItem(QTreeWidgetItem):
     """QTreeWidgetItem supporting numeric sort keys via UserRole+1."""
 
     def __lt__(self, other: QTreeWidgetItem) -> bool:
-        col = self.treeWidget().sortColumn() if self.treeWidget() else 0
+        tree = self.treeWidget()
+        col = tree.sortColumn() if tree else 0
         v1 = self.data(col, Qt.ItemDataRole.UserRole + 1)
         v2 = other.data(col, Qt.ItemDataRole.UserRole + 1)
         if v1 is not None and v2 is not None:
             return v1 < v2
-        return super().__lt__(other)
+        return self.text(col).casefold() < other.text(col).casefold()
+
+
+def apply_number_locale(lang: str) -> QLocale:
+    """Number format of all spin boxes follows the UI language ("2.5" in English, "2,5" in German)."""
+    if lang == "en":
+        loc = QLocale(QLocale.Language.English, QLocale.Country.UnitedStates)
+    else:
+        loc = QLocale(QLocale.Language.German, QLocale.Country.Germany)
+    loc.setNumberOptions(QLocale.NumberOption.OmitGroupSeparator)
+    QLocale.setDefault(loc)
+    for top in QApplication.topLevelWidgets():
+        for sb in top.findChildren(QAbstractSpinBox):
+            sb.setLocale(loc)
+    return loc
+
+
+class _NoSliderWheelFilter(QObject):
+    """Application-wide event filter for two input conveniences.
+
+    1. Mouse-wheel events never modify a QSlider. If the hovered slider sits inside a QScrollArea
+       (e.g. left control panel tabs), the wheel event is forwarded to the enclosing scroll area's
+       viewport so scrolling still works.
+    2. In decimal spin boxes, both "." and "," are accepted as decimal separator; the key is
+       replaced by the separator of the current number format.
+    """
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.KeyPress and event.text() in (".", ","):
+            box = obj if isinstance(obj, QDoubleSpinBox) else obj.parent() if isinstance(obj, QLineEdit) else None
+            if isinstance(box, QDoubleSpinBox):
+                dp = box.locale().decimalPoint()
+                if event.text() != dp:
+                    QApplication.sendEvent(obj, QKeyEvent(QEvent.Type.KeyPress, 0, event.modifiers(), dp))
+                    return True
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, QSlider):
+            parent = obj.parentWidget()
+            while parent is not None:
+                if isinstance(parent, QAbstractScrollArea):
+                    vp = parent.viewport()
+                    if vp is not None:
+                        QApplication.sendEvent(vp, event)
+                    break
+                parent = parent.parentWidget()
+            return True
+        return False
 
 
 class MainWindow(QMainWindow):
@@ -101,6 +161,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.app_dir = Path(app_dir)
         self._session_file = self.app_dir / "cache" / "session_state.json"
+
+        # Prevent mouse-wheel scrolling from ever accidentally changing any QSlider across the GUI
+        self._no_slider_wheel_filter = _NoSliderWheelFilter(self)
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.installEventFilter(self._no_slider_wheel_filter)
 
         # Load saved language preference (default: German)
         self._init_language_from_session()
@@ -131,6 +197,7 @@ class MainWindow(QMainWindow):
         self._cam_mode_menu_actions: List[QAction] = []
         self._lang_menu_actions: Dict[str, QAction] = {}
         self._menu_flag_actions: Dict[str, QAction] = {}
+        self._diagrams_dialog: Optional[DiagramsDialog] = None
 
         # Central split layout: left control panel + right 3D OpenGL viewport
         self.gl_widget = LocalSpaceGLWidget(self.catalog, self.spacemouse, parent=self)
@@ -141,7 +208,7 @@ class MainWindow(QMainWindow):
         self.splitter.addWidget(self.gl_widget)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([380, 1080])
+        self.splitter.setSizes([405, 1055])
         self.setCentralWidget(self.splitter)
 
         self._build_menubar()
@@ -154,6 +221,8 @@ class MainWindow(QMainWindow):
         self.gl_widget.stats_updated.connect(self._on_gl_stats_updated)
         self.gl_widget.animation_state_changed.connect(self._on_animation_state_changed)
         self.gl_widget.camera_mode_changed.connect(self._on_gl_camera_mode_changed)
+        self.gl_widget.highlight_changed.connect(self._on_gl_highlight_changed)
+        self.analysis_panel.open_diagrams_window_requested.connect(self._open_diagrams_dialog)
 
         # Populate lists & restore saved session
         self._restore_session_or_default()
@@ -189,6 +258,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         set_language(lang)
+        apply_number_locale(lang)
 
     # =========================================================================
     # Top Windows Menu Bar
@@ -259,7 +329,7 @@ class MainWindow(QMainWindow):
         m_view.addAction(act_focus_sun)
 
         act_clear = QAction(tr("menu_clear_selection"), self)
-        act_clear.triggered.connect(self.gl_widget.clear_selection)
+        act_clear.triggered.connect(self._clear_all_selection_and_highlights)
         m_view.addAction(act_clear)
 
         act_fly_tog = QAction(tr("menu_toggle_fly"), self)
@@ -269,12 +339,13 @@ class MainWindow(QMainWindow):
 
         m_view.addSeparator()
         for k_txt, preset, sc in [
+            ("menu_preset_200", "overview200", "5"),
             ("menu_preset_150", "overview150", "4"),
             ("menu_preset_100", "overview", "1"),
             ("menu_preset_25", "near25", "2"),
             ("menu_preset_50", "mid50", "3"),
             ("menu_preset_top", "top", "T"),
-            ("menu_preset_side", "side", "E"),
+            ("menu_preset_side", "side", "V"),
         ]:
             a = QAction(tr(k_txt), self)
             a.setShortcut(sc)
@@ -326,6 +397,24 @@ class MainWindow(QMainWindow):
         a_exo_only.toggled.connect(self.chk_exo_only.setChecked)
         m_data.addAction(a_exo_only)
         self._menu_flag_actions["only_exoplanet_hosts"] = a_exo_only
+
+        m_data.addSeparator()
+        act_find_enc = QAction(tr("menu_find_encounters"), self)
+        act_find_enc.triggered.connect(lambda: self._open_analysis_subtab(0))
+        m_data.addAction(act_find_enc)
+
+        act_find_str = QAction(tr("menu_find_streams"), self)
+        act_find_str.triggered.connect(lambda: self._open_analysis_subtab(1))
+        m_data.addAction(act_find_str)
+
+        act_find_bin = QAction(tr("menu_find_binaries"), self)
+        act_find_bin.triggered.connect(lambda: self._open_analysis_subtab(2))
+        m_data.addAction(act_find_bin)
+
+        act_diag = QAction(tr("menu_diagrams"), self)
+        act_diag.setShortcut("Ctrl+D")
+        act_diag.triggered.connect(self._open_diagrams_dialog)
+        m_data.addAction(act_diag)
 
         # --- TIME ---
         m_time = mb.addMenu(tr("menu_time"))
@@ -418,13 +507,13 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.lbl_status_sm)
 
     # =========================================================================
-    # Left Control Panel (5 Organized Tabs + Permanent MP4 Recorder)
+    # Left Control Panel (6 Organized Tabs + Permanent MP4 Recorder)
     # =========================================================================
     def _build_left_panel(self) -> QWidget:
         panel = QWidget()
         panel.setObjectName("LeftControlPanel")
-        panel.setMinimumWidth(330)
-        panel.setMaximumWidth(540)
+        panel.setMinimumWidth(355)
+        panel.setMaximumWidth(560)
 
         root = QVBoxLayout(panel)
         root.setContentsMargins(8, 8, 8, 8)
@@ -471,6 +560,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_tab_time(), tr("tab_time"))
         self.tabs.addTab(self._build_tab_view(), tr("tab_view"))
         self.tabs.addTab(self._build_tab_spacemouse(), tr("tab_spacemouse"))
+        self.analysis_panel = AnalysisPanel(self.catalog, self.gl_widget, parent=self)
+        self.tabs.addTab(self.analysis_panel, tr("tab_analysis"))
         root.addWidget(self.tabs, 1)
 
         return panel
@@ -852,6 +943,18 @@ class MainWindow(QMainWindow):
         self.grp_star_vis = QGroupBox(tr("grp_star_vis"))
         f_sv = QFormLayout(self.grp_star_vis)
 
+        self.lbl_color_mode = QLabel(tr("lbl_color_mode"))
+        self.cmb_color_mode = QComboBox()
+        self.cmb_color_mode.addItems([
+            tr("color_mode_spectral"),
+            tr("color_mode_speed"),
+            tr("color_mode_population"),
+            tr("color_mode_vertical_w"),
+            tr("color_mode_stream"),
+        ])
+        self.cmb_color_mode.currentIndexChanged.connect(self._on_color_mode_changed)
+        f_sv.addRow(self.lbl_color_mode, self.cmb_color_mode)
+
         self.lbl_size_mode = QLabel(tr("lbl_size_mode"))
         self.cmb_size_mode = QComboBox()
         self.cmb_size_mode.addItems([tr("size_mode_radius"), tr("size_mode_lum")])
@@ -874,12 +977,12 @@ class MainWindow(QMainWindow):
 
         self.lbl_max_dist_title = QLabel(tr("lbl_max_dist"))
         self.sld_max_dist = QSlider(Qt.Orientation.Horizontal)
-        self.sld_max_dist.setRange(10, int(max(150, self.catalog.max_loaded_distance_ly)))
-        self.sld_max_dist.setValue(150)
+        self.sld_max_dist.setRange(10, int(max(200, self.catalog.max_loaded_distance_ly)))
+        self.sld_max_dist.setValue(200)
         self.sld_max_dist.valueChanged.connect(self._on_max_dist_changed)
         f_sv.addRow(self.lbl_max_dist_title, self.sld_max_dist)
 
-        self.lbl_max_dist_val = QLabel("150 Lj" if get_language() == "de" else "150 ly")
+        self.lbl_max_dist_val = QLabel("200 Lj" if get_language() == "de" else "200 ly")
         self.lbl_max_dist_val.setStyleSheet("color: #93c5fd; font-size: 8.2pt;")
         f_sv.addRow("", self.lbl_max_dist_val)
 
@@ -921,6 +1024,47 @@ class MainWindow(QMainWindow):
             g_sp.addWidget(cb, r, c, rs, cs)
             self._spec_checks[code] = cb
         lay.addWidget(self.grp_spec)
+
+        # Core-Collapse Remnant Progenitors (Neutron Star / Black Hole Candidates)
+        self.grp_progenitors = QGroupBox(tr("grp_progenitors"))
+        v_pg = QVBoxLayout(self.grp_progenitors)
+        v_pg.setSpacing(5)
+        f_pg = QFormLayout()
+        self.lbl_prog_mode = QLabel(tr("lbl_prog_mode"))
+        self.cmb_prog_mode = QComboBox()
+        self.cmb_prog_mode.addItems([
+            tr("prog_mode_none"),
+            tr("prog_mode_ns"),
+            tr("prog_mode_bh"),
+            tr("prog_mode_both"),
+        ])
+        self.cmb_prog_mode.currentIndexChanged.connect(self._on_progenitor_filter_changed)
+        f_pg.addRow(self.lbl_prog_mode, self.cmb_prog_mode)
+        v_pg.addLayout(f_pg)
+
+        self.chk_prog_binaries = QCheckBox(tr("chk_prog_binaries"))
+        self.chk_prog_binaries.setChecked(True)
+        self.chk_prog_binaries.toggled.connect(self._on_progenitor_filter_changed)
+        v_pg.addWidget(self.chk_prog_binaries)
+
+        self.chk_prog_isolate = QCheckBox(tr("chk_prog_isolate"))
+        self.chk_prog_isolate.setChecked(False)
+        self.chk_prog_isolate.setEnabled(False)
+        self.chk_prog_isolate.toggled.connect(self._on_progenitor_filter_changed)
+        v_pg.addWidget(self.chk_prog_isolate)
+
+        self.lbl_prog_info = QLabel("")
+        self.lbl_prog_info.setWordWrap(True)
+        self.lbl_prog_info.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_prog_info.setOpenExternalLinks(False)
+        self.lbl_prog_info.linkActivated.connect(self._on_progenitor_link_clicked)
+        self.lbl_prog_info.setStyleSheet(
+            "font-size: 7.9pt; color: #c4b5fd; background: #131126; "
+            "border: 1px solid #312e81; border-radius: 5px; padding: 5px 6px;"
+        )
+        v_pg.addWidget(self.lbl_prog_info)
+        self._update_progenitor_summary()
+        lay.addWidget(self.grp_progenitors)
 
         # Overlays & Orientation
         self.grp_overlays = QGroupBox(tr("grp_overlays"))
@@ -1030,9 +1174,9 @@ class MainWindow(QMainWindow):
         g_cam = QGridLayout(self.grp_cam)
         self._cam_preset_btns: Dict[str, QPushButton] = {}
         for k_txt, p, r, c in [
-            ("btn_cam_150", "overview150", 0, 0),
-            ("btn_cam_100", "overview", 0, 1),
-            ("menu_preset_50", "mid50", 1, 0),
+            ("btn_cam_200", "overview200", 0, 0),
+            ("btn_cam_150", "overview150", 0, 1),
+            ("btn_cam_100", "overview", 1, 0),
             ("btn_cam_25", "near25", 1, 1),
             ("btn_cam_top", "top", 2, 0),
             ("btn_cam_side", "side", 2, 1),
@@ -1362,11 +1506,18 @@ class MainWindow(QMainWindow):
             ids_parts.append(f"Gaia DR3 {star.gaia_id}")
         ids_str = html_lib.escape("  •  ".join(ids_parts) if ids_parts else "—")
 
-        rv_str = (
-            f"{fmt_float(star.rv_km_s, 2)} km/s"
-            if star.has_rv
-            else tr("info_rv_missing")
-        )
+        if star.has_rv:
+            rv_err_part = (
+                f" ± {fmt_float(star.rv_err_km_s, 2)}"
+                if (star.rv_err_km_s is not None and star.rv_err_km_s > 0.0)
+                else ""
+            )
+            rv_str = f"{fmt_float(star.rv_km_s, 2)}{rv_err_part} km/s"
+            rv_reason = rv_warning_reason(star)
+            if rv_reason:
+                rv_str += f" <span style='color:#ffc369;'>⚠ {tr('rv_warn_' + rv_reason)}</span>"
+        else:
+            rv_str = tr("info_rv_missing")
         pm_str = f"μα* {fmt_float(star.pmra_mas_yr, 1)}, μδ {fmt_float(star.pmdec_mas_yr, 1)} mas/yr"
         uvw = star.vel_gal_kms
         vel_str = (
@@ -1375,13 +1526,40 @@ class MainWindow(QMainWindow):
         )
         pos_str = f"({fmt_float(pos_now[0], 2)}, {fmt_float(pos_now[1], 2)}, {fmt_float(pos_now[2], 2)}) {'Lj' if lang == 'de' else 'ly'}"
 
+        est = "≈ " if star.params_estimated else ""
+        est_note = (" (geschätzt)" if lang == "de" else " (estimated)") if star.params_estimated else ""
+        lum_v = star.luminosity_solar
+        lum_txt = fmt_float(lum_v, 3 if lum_v >= 0.01 else 6)
+
         unit_ly = "Lj" if lang == "de" else "ly"
         dist_pc_now = dist_now / PC_TO_LY
-        closest_str = (
-            "—"
-            if star.star_id == "sun"
-            else f"{fmt_float(star.closest_dist_ly, 2)} {unit_ly}  ({fmt_year(star.closest_year)})"
-        )
+        if star.star_id == "sun":
+            closest_str = "—"
+        elif not sun_approach_defined(star):
+            closest_str = tr("info_closest_no_rv" if not star.has_rv else "info_closest_no_pm")
+        elif "sun" in self.catalog.star_map:
+            kin_mode = self.gl_widget.kinematics_mode
+            ca_year, ca_dist = compute_sun_approach(star, kin_mode)
+            # Same model for value and errors; beyond +/-20 Myr both stay linear
+            mc_mode = kin_mode if abs(star.closest_year - 2000.0) <= 2.0e7 else "linear"
+            mc = simulate_sun_approach(
+                star, self.catalog.star_map["sun"], kinematics_mode=mc_mode, t_nominal_yr=ca_year - 2000.0
+            )
+            sig_d, sig_t, d05, d95, err_meas = (
+                mc.sigma_d_ly, mc.sigma_t_yr, mc.d_p05_ly, mc.d_p95_ly, mc.errors_measured
+            )
+            pm_s = "±" if err_meas else "~±"
+            d_err_part = f" {pm_s} {fmt_float(sig_d, 3)}" if sig_d > 1e-4 else ""
+            t_err_part = f" {pm_s} {fmt_int(int(round(sig_t)))}" if sig_t >= 1.0 else ""
+            ci_lbl = "90%-KI" if lang == "de" else "90% CI"
+            closest_str = (
+                f"{fmt_float(ca_dist, 3)}{d_err_part} {unit_ly} "
+                f"({fmt_year(ca_year)}{t_err_part})<br>"
+                f"<span style='color:#94a3b8; font-size:7.9pt;'>"
+                f"Median {fmt_float(mc.d_p50_ly, 3)}, {ci_lbl}: {fmt_float(d05, 3)} – {fmt_float(d95, 3)} {unit_ly}</span>"
+            )
+        else:
+            closest_str = f"{fmt_float(star.closest_dist_ly, 2)} {unit_ly}  ({fmt_year(star.closest_year)})"
 
         notes = star.notes_de if (lang == "de" and star.notes_de) else star.notes_en
         notes_html = f"<p style='color:#cbd5e1; margin:4px 0;'>{html_lib.escape(notes)}</p>" if notes else ""
@@ -1394,6 +1572,13 @@ class MainWindow(QMainWindow):
             )
         else:
             exo_html = f"<div style='color:#8da4c2; margin-top:4px;'>{tr('info_exo_none')}</div>"
+
+        source_txt = star.source
+        if star.star_id != "sun":
+            rv_o = {"": "—", "literature": "Literatur" if lang == "de" else "literature"}.get(star.rv_origin, star.rv_origin)
+            source_txt = f"{star.source} ({'Astrometrie' if lang == 'de' else 'astrometry'}: {star.astrometry_origin}; RV: {rv_o})"
+            if star.ruwe is not None:
+                source_txt += f" • RUWE {fmt_float(star.ruwe, 2)}"
 
         title_glyph = {"D": "◇", "NS": "✦"}.get(star.spectral_class, "●")
         cls_badge_map = {
@@ -1408,24 +1593,81 @@ class MainWindow(QMainWindow):
         sp_display = html_lib.escape(star.spectral_type or star.spectral_class)
         cls_suffix = f" — {html_lib.escape(cls_badge)}" if cls_badge else ""
 
+        # Remnant Progenitor Box (Single-Star Core Collapse or Interacting Binary Channel)
+        prog_html = ""
+        rem_sum = classify_remnant_candidates(self.catalog, include_binaries=True)
+        s_idx_self = self.catalog.star_index_map.get(star.star_id, -1)
+        rec = rem_sum.records_by_idx.get(s_idx_self)
+        if rec is not None:
+            ch_key_map = {
+                "single_ccsn": "prog_ch_single",
+                "binary_mass_transfer": "prog_ch_mt",
+                "binary_aic": "prog_ch_aic",
+                "binary_dwd_merger": "prog_ch_dwd",
+            }
+            ch_title = tr(ch_key_map.get(rec.channel, "prog_ch_single"))
+            is_bh = rec.remnant_type == "bh"
+            card_title = tr("prog_card_bh") if is_bh else tr("prog_card_ns")
+            border_c = "#f43f5e" if is_bh else ("#38bdf8" if rec.is_binary else "#a855f7")
+            bg_c = "#261019" if is_bh else ("#0e2030" if rec.is_binary else "#1d1230")
+            title_c = "#fda4af" if is_bh else ("#7dd3fc" if rec.is_binary else "#d8b4fe")
+            mech = rec.mechanism_de if (lang == "de" and rec.mechanism_de) else rec.mechanism_en
+            au_unit = "AE" if lang == "de" else "AU"
+            if rec.is_binary:
+                meta_line = (
+                    f"<b>{html_lib.escape(ch_title)}</b><br>"
+                    f"M₁ + M₂ = {fmt_float(rec.primary_mass_solar, 2)} + {fmt_float(rec.companion_mass_solar, 2)} "
+                    f"= <b>{fmt_float(rec.total_mass_solar, 2)} M☉</b>"
+                )
+                if rec.companion_label:
+                    meta_line += f"  •  {html_lib.escape(rec.companion_label)}"
+                if rec.orbital_period_str or rec.separation_au > 0:
+                    p_bits = []
+                    if rec.orbital_period_str:
+                        p_bits.append(f"P = {html_lib.escape(rec.orbital_period_str)}")
+                    if rec.separation_au > 0:
+                        p_bits.append(f"q/a ≈ {fmt_float(rec.separation_au, 2)} {au_unit}")
+                    meta_line += f"<br><span style='color:#94a3b8;'>{'  •  '.join(p_bits)}</span>"
+            else:
+                meta_line = f"<b>{html_lib.escape(ch_title)}</b>  •  M = {fmt_float(rec.primary_mass_solar, 1)} M☉"
+            ref_line = (
+                f"<div style='color:#94a3b8; font-size:7.6pt; margin-top:2px;'>Ref.: {html_lib.escape(rec.reference)}</div>"
+                if rec.reference
+                else ""
+            )
+            prog_html = (
+                f"<div style='margin-top:6px; padding:5px 7px; background:{bg_c}; "
+                f"border:1px solid {border_c}; border-radius:4px; font-size:8.2pt;'>"
+                f"<div style='color:{title_c}; font-weight:700;'>✦ {html_lib.escape(card_title)}</div>"
+                f"<div style='color:#e2e8f0; margin-top:2px;'>{meta_line}</div>"
+                f"<div style='color:#cbd5e1; margin-top:3px;'>{html_lib.escape(mech)}</div>"
+                f"{ref_line}</div>"
+            )
+
+        teff_txt = f"{fmt_int(int(round(star.teff_k)))} K"
+        if star.gaia_id and not star._is_curated() and star.source.startswith("Gaia DR3") and not star.teff_from_color:
+            # no clean Gaia colour: from M_G or contaminated photometry, therefore not in the HR diagram
+            teff_txt = f"≈ {teff_txt}, {'geschätzt' if lang == 'de' else 'estimated'}"
+
         html = f"""
         <div style='font-size:8.8pt; line-height:1.35;'>
           <div style='font-size:10.5pt; font-weight:700; color:#7dd3fc;'>
             <span style='color:{hex_c}; font-size:12pt;'>{title_glyph}</span> {name}
           </div>
           {notes_html}
+          {prog_html}
           <table cellspacing='2' cellpadding='1' style='width:100%;'>
             <tr><td style='color:#93c5fd;'><b>{tr('info_ids')}:</b></td><td>{ids_str}</td></tr>
-            <tr><td style='color:#93c5fd;'><b>{tr('info_spectral')}:</b></td><td><b style='color:{hex_c};'>{sp_display}{cls_suffix}</b> ({fmt_int(int(round(star.teff_k)))} K)</td></tr>
+            <tr><td style='color:#93c5fd;'><b>{tr('info_spectral')}:</b></td><td><b style='color:{hex_c};'>{sp_display}{cls_suffix}</b> ({teff_txt})</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_dist_now')}:</b></td><td>{fmt_float(dist_now, 2)} {unit_ly} ({fmt_float(dist_pc_now, 2)} pc)</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_dist_j2000')}:</b></td><td>{fmt_float(star.distance_ly, 2)} {unit_ly}</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_mag')}:</b></td><td>{fmt_float(star.mag_app, 2)} mag  /  M = {fmt_float(star.mag_abs, 2)} mag</td></tr>
-            <tr><td style='color:#93c5fd;'><b>{tr('info_phys')}:</b></td><td>{fmt_float(star.radius_solar, 2)} R☉  /  {fmt_float(star.mass_solar, 2)} M☉  /  {fmt_float(star.luminosity_solar, 3)} L☉</td></tr>
+            <tr><td style='color:#93c5fd;'><b>{tr('info_phys')}:</b></td><td>{est}{fmt_float(star.radius_solar, 3 if star.radius_solar < 0.1 else 2)} R☉  /  {est}{fmt_float(star.mass_solar, 2)} M☉  /  {est}{lum_txt} L☉{est_note}</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_pos_gal')}:</b></td><td>{pos_str}</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_vel_gal')}:</b></td><td>{vel_str}</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_kinematics')}:</b></td><td>{pm_str}  |  RV: {rv_str}</td></tr>
             <tr><td style='color:#93c5fd;'><b>{tr('info_closest')}:</b></td><td>{closest_str}</td></tr>
-            <tr><td style='color:#93c5fd;'><b>{tr('info_source')}:</b></td><td>{html_lib.escape(star.source)}</td></tr>
+            <tr><td style='color:#93c5fd;'><b>{tr('info_source')}:</b></td><td>{html_lib.escape(source_txt)}</td></tr>
           </table>
           {exo_html}
         </div>
@@ -1443,7 +1685,7 @@ class MainWindow(QMainWindow):
         blocks = [
             f"<div style='font-size:10pt; font-weight:700; color:#6ee7b7; margin-bottom:5px;'>"
             f"🪐 {html_lib.escape(star.display_name(lang))} — {len(star.exoplanets)} "
-            f"{'bestätigte Planeten' if is_de else 'confirmed planets'} ({fmt_float(star.distance_ly, 2)} {'Lj' if is_de else 'ly'})</div>"
+            f"{'Planeten (NASA-Liste)' if is_de else 'planets (NASA list)'} ({fmt_float(star.distance_ly, 2)} {'Lj' if is_de else 'ly'})</div>"
         ]
         for pl in star.exoplanets:
             hl = pl.planet_name == highlight_planet
@@ -1467,6 +1709,16 @@ class MainWindow(QMainWindow):
             disc_s = " • ".join(
                 str(x) for x in (pl.discovery_year, pl.discovery_method, pl.discovery_facility) if x
             ) or "—"
+
+            if pl.radius_calculated and rad_s != "—":
+                rad_s += " (geschätzt)" if is_de else " (estimated)"
+            if mass_s != "—":
+                if pl.mass_type == "Msini":
+                    mass_s = "≥ " + mass_s + (" (Mindestmasse)" if is_de else " (minimum mass)")
+                elif pl.mass_type == "M-R relationship":
+                    mass_s += " (geschätzt)" if is_de else " (estimated)"
+            if pl.controversial:
+                hab_tag += f" <span style='color:#ffc369;'>⚠ {'umstritten' if is_de else 'controversial'}</span>"
 
             blocks.append(
                 f"<div style='background:{bg}; border:1px solid {border}; border-radius:5px; padding:5px 7px; margin-bottom:5px; font-size:8.4pt;'>"
@@ -1515,6 +1767,10 @@ class MainWindow(QMainWindow):
     def _on_gl_star_selected(self, star_id: str) -> None:
         self._update_star_info_panel(star_id)
         self._update_exo_detail_panel(star_id)
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.on_selected_star_changed(star_id)
+        if self._diagrams_dialog is not None and self._diagrams_dialog.isVisible():
+            self._diagrams_dialog.refresh_overlays()
         if star_id in getattr(self, "_star_tree_items", {}):
             item = self._star_tree_items[star_id]
             self.tree_stars.blockSignals(True)
@@ -1641,6 +1897,7 @@ class MainWindow(QMainWindow):
         self.gl_widget._positions_dirty = True
         self.gl_widget.mark_trails_dirty()
         self.gl_widget.refresh()
+        self._update_star_info_panel(self.gl_widget.selected_id)
 
     def _on_trail_scope_changed(self, idx: int) -> None:
         self.gl_widget.trail_scope = ("selected", "bright", "exo")[max(0, min(2, idx))]
@@ -1695,6 +1952,88 @@ class MainWindow(QMainWindow):
         self.gl_widget.mark_filter_changed()
         self._populate_star_list()
 
+    def _on_gl_highlight_changed(self) -> None:
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.refresh_diagrams()
+        if self._diagrams_dialog is not None and self._diagrams_dialog.isVisible():
+            self._diagrams_dialog.refresh_overlays()
+
+    def _on_color_mode_changed(self, idx: int) -> None:
+        mode = COLOR_MODES[max(0, min(len(COLOR_MODES) - 1, int(idx)))]
+        self.gl_widget.set_star_color_mode(mode)
+
+    def _on_progenitor_filter_changed(self) -> None:
+        idx = self.cmb_prog_mode.currentIndex()
+        mode = PROGENITOR_MODES[max(0, min(len(PROGENITOR_MODES) - 1, int(idx)))]
+        inc_bin = self.chk_prog_binaries.isChecked()
+        self.chk_prog_isolate.setEnabled(mode != "none")
+        self.gl_widget.set_progenitor_filter(
+            mode,
+            isolate=self.chk_prog_isolate.isChecked(),
+            include_binaries=inc_bin,
+        )
+        self._update_progenitor_summary()
+
+    def _on_progenitor_link_clicked(self, star_id: str) -> None:
+        if star_id in self.catalog.star_map:
+            star = self.catalog.star_map[star_id]
+            if star.distance_ly > self.gl_widget.max_distance_ly and star.distance_ly <= self.sld_max_dist.maximum():
+                self.sld_max_dist.setValue(int(math.ceil(star.distance_ly)))
+            self.gl_widget.focus_on_star(star_id, animate=True)
+            self._update_star_info_panel(star_id)
+
+    def _update_progenitor_summary(self) -> None:
+        if not hasattr(self, "lbl_prog_info"):
+            return
+        inc_bin = self.chk_prog_binaries.isChecked() if hasattr(self, "chk_prog_binaries") else True
+        summary = classify_remnant_candidates(self.catalog, include_binaries=inc_bin)
+        n_ns = int(summary.ns_indices.size)
+        n_bh = int(summary.bh_indices.size)
+        lang = get_language()
+        if n_ns == 0 and n_bh == 0:
+            if summary.top_massive_idx.size > 0:
+                top_s = self.catalog.stars[int(summary.top_massive_idx[0])]
+                top_name = top_s.display_name(lang)
+                top_m = fmt_float(top_s.mass_solar, 1)
+                top_d = fmt_float(top_s.distance_ly, 0)
+            else:
+                top_name, top_m, top_d = "—", "0", "0"
+            self.lbl_prog_info.setText(tr("prog_info_zero", top=top_name, mass=top_m, dist=top_d))
+        else:
+            header = tr(
+                "prog_info_found",
+                ns=fmt_int(n_ns),
+                s_ns=fmt_int(int(summary.single_ns_indices.size)),
+                b_ns=fmt_int(int(summary.binary_ns_indices.size)),
+                bh=fmt_int(n_bh),
+                s_bh=fmt_int(int(summary.single_bh_indices.size)),
+                b_bh=fmt_int(int(summary.binary_bh_indices.size)),
+            )
+            # Clickable quick-jump links for up to 6 candidates (BH first, then NS)
+            ordered_idx = list(summary.bh_indices) + list(summary.ns_indices)
+            unit_ly = "Lj" if lang == "de" else "ly"
+            bh_tag = "SL" if lang == "de" else "BH"
+            bin_tag = "Binär" if lang == "de" else "Binary"
+            link_items: List[str] = []
+            for ci in ordered_idx[:6]:
+                s = self.catalog.stars[int(ci)]
+                rec = summary.records_by_idx.get(int(ci))
+                if rec is None:
+                    continue
+                t_lbl = bh_tag if rec.remnant_type == "bh" else "NS"
+                col = "#fb923c" if (rec.remnant_type == "bh" and rec.is_binary) else (
+                    "#fb7185" if rec.remnant_type == "bh" else ("#38bdf8" if rec.is_binary else "#c084fc")
+                )
+                extra = f"{bin_tag} {fmt_float(rec.total_mass_solar, 2)} M☉" if rec.is_binary else f"{fmt_float(rec.primary_mass_solar, 1)} M☉"
+                link_items.append(
+                    f"<a href='{html_lib.escape(s.star_id)}' style='color:{col}; text-decoration:none; font-weight:600;'>"
+                    f"▸ {html_lib.escape(s.display_name(lang))}</a> "
+                    f"<span style='color:#94a3b8;'>({t_lbl} · {extra}, {fmt_float(s.distance_ly, 0)} {unit_ly})</span>"
+                )
+            more = f" <span style='color:#94a3b8;'>+{len(ordered_idx) - 6}</span>" if len(ordered_idx) > 6 else ""
+            links_html = f"<br><span style='color:#94a3b8;'>{tr('prog_jump_hint')}</span><br>" + "<br>".join(link_items) + more
+            self.lbl_prog_info.setText(header + links_html)
+
     def _on_size_mode_changed(self, idx: int) -> None:
         self.gl_widget.star_size_mode = "luminosity" if idx == 1 else "radius"
         self.gl_widget._vbo_dirty = True
@@ -1742,7 +2081,9 @@ class MainWindow(QMainWindow):
         self.gl_widget.mark_filter_changed()
 
     def _apply_camera_preset(self, preset: str) -> None:
-        if preset == "overview150" and self.sld_max_dist.maximum() >= 150 and self.sld_max_dist.value() < 150:
+        if preset == "overview200" and self.sld_max_dist.maximum() >= 200 and self.sld_max_dist.value() < 200:
+            self.sld_max_dist.setValue(200)
+        elif preset == "overview150" and self.sld_max_dist.maximum() >= 150 and self.sld_max_dist.value() < 150:
             self.sld_max_dist.setValue(150)
         self.gl_widget.set_camera_preset(preset)
 
@@ -1831,15 +2172,45 @@ class MainWindow(QMainWindow):
         dlg.catalog_updated.connect(self._on_catalog_expanded)
         dlg.exec()
 
+    def _open_diagrams_dialog(self) -> None:
+        if self._diagrams_dialog is None:
+            self._diagrams_dialog = DiagramsDialog(self.catalog, self.gl_widget, parent=self)
+        self._diagrams_dialog.refresh_overlays()
+        self._diagrams_dialog.show()
+        self._diagrams_dialog.raise_()
+        self._diagrams_dialog.activateWindow()
+
+    def _open_analysis_subtab(self, sub_idx: int) -> None:
+        if self._is_borderless_fullscreen:
+            self.act_fullscreen.setChecked(False)
+        self.tabs.setCurrentWidget(self.analysis_panel)
+        self.analysis_panel.show_subtab(sub_idx)
+
+    def _clear_all_selection_and_highlights(self) -> None:
+        self.gl_widget.clear_selection()
+        if hasattr(self, "cmb_prog_mode") and self.cmb_prog_mode.currentIndex() != 0:
+            self.cmb_prog_mode.setCurrentIndex(0)
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.clear_all_highlights()
+
     def _on_catalog_expanded(self, focus_star_id: str) -> None:
-        max_cap = int(max(150, self.catalog.max_loaded_distance_ly))
+        max_cap = int(max(200, self.catalog.max_loaded_distance_ly))
         self.sld_max_dist.setRange(10, max_cap)
         if max_cap > self.sld_max_dist.value():
             self.sld_max_dist.setValue(max_cap)
+        self.gl_widget.max_distance_ly = float(self.sld_max_dist.value())
+        unit = "Lj" if get_language() == "de" else "ly"
+        self.lbl_max_dist_val.setText(f"{self.sld_max_dist.value()} {unit}")
         self.gl_widget.mark_catalog_changed()
         self._update_header_subtitle()
+        self._update_progenitor_summary()
         self._populate_star_list()
         self._populate_exoplanet_list()
+        self._update_star_info_panel(self.gl_widget.selected_id)
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.on_catalog_updated(self.catalog.max_loaded_distance_ly)
+        if self._diagrams_dialog is not None:
+            self._diagrams_dialog.invalidate_catalog()
         if focus_star_id and focus_star_id in self.catalog.star_map:
             self.gl_widget.focus_on_star(focus_star_id, animate=True)
         self._save_session_state()
@@ -1873,19 +2244,26 @@ class MainWindow(QMainWindow):
         rv_n = fmt_int(int(self.catalog.has_rv_mask.sum()))
         exo_n = fmt_int(len(self.catalog.exoplanets))
         exo_h = fmt_int(int(self.catalog.has_exo_mask.sum()))
+        rad_disp = fmt_int(int(round(self.gl_widget.max_distance_ly)))
+        max_cat_d = int(round(max((s.distance_ly for s in self.catalog.stars), default=200.0)))
+        max_cat_str = fmt_int(max(200, max_cat_d))
         if is_de:
             txt = (
                 f"<h3>{tr('app_name')} v{__version__}</h3>"
                 f"<p>Interaktive 3D-Flugsimulation der lokalen stellaren Umgebung unseres Sonnensystems "
                 f"(PySide6 + OpenGL + 3Dconnexion SpaceMouse).</p>"
                 f"<ul>"
-                f"<li><b>Geladene Sterne:</b> {stars_n} ({rv_n} mit gemessener 3D-Radialgeschwindigkeit)</li>"
+                f"<li><b>Geladene Sterne:</b> {stars_n} bis {max_cat_str} Lj (aktueller Anzeigeradius: ≤ {rad_disp} Lj; "
+                f"{rv_n} mit gemessener 3D-Radialgeschwindigkeit)</li>"
                 f"<li><b>Bestätigte Exoplaneten:</b> {exo_n} um {exo_h} Sterne (NASA Exoplanet Archive)</li>"
-                f"<li><b>Sternkatalog:</b> ESA Gaia DR3 + Hipparcos + erweiterbar per TAP &amp; CSV/JSON</li>"
+                f"<li><b>Sternkatalog:</b> ESA Gaia DR3 (Auswahl nach GCNS) + Hipparcos "
+                f"+ erweiterbar per TAP &amp; CSV/JSON</li>"
+                f"<li><b>Analyse &amp; Diagramme:</b> Sternpassagen (inkl. Monte-Carlo-Fehler), Sternströme, "
+                f"Doppelsterne, HRD / (U,V) / Toomre / AVR / Z-Profil sowie Einzel- &amp; Binär-Endstadien-Kandidaten</li>"
                 f"<li><b>MP4-Videoaufnahme:</b> Echtzeit (1:1) &amp; Flüssig 25 FPS (volle GUI-Auflösung)</li>"
                 f"</ul>"
                 f"<p>Unter der Anleitung von Michael Hunnekuhl in Antigravity vollständig von "
-                f"Gemini 4 Neon erstellt "
+                f"Gemini 4 Neon erstellt; Korrekturen in v1.2.0 mit Claude Opus 5.5 "
                 f"(<a href='mailto:michael_hunnekuhl@web.de'>michael_hunnekuhl@web.de</a>)</p>"
             )
         else:
@@ -1894,13 +2272,17 @@ class MainWindow(QMainWindow):
                 f"<p>Interactive 3D flight simulation of our Solar System's local stellar neighborhood "
                 f"(PySide6 + OpenGL + 3Dconnexion SpaceMouse).</p>"
                 f"<ul>"
-                f"<li><b>Loaded Stars:</b> {stars_n} ({rv_n} with measured 3D radial velocity)</li>"
+                f"<li><b>Loaded Stars:</b> {stars_n} up to {max_cat_str} ly (active display radius: ≤ {rad_disp} ly; "
+                f"{rv_n} with measured 3D radial velocity)</li>"
                 f"<li><b>Confirmed Exoplanets:</b> {exo_n} around {exo_h} host stars (NASA Exoplanet Archive)</li>"
-                f"<li><b>Star Catalog:</b> ESA Gaia DR3 + Hipparcos + expandable via TAP &amp; CSV/JSON</li>"
+                f"<li><b>Star Catalog:</b> ESA Gaia DR3 (selected by GCNS membership) + Hipparcos "
+                f"+ expandable via TAP &amp; CSV/JSON</li>"
+                f"<li><b>Analysis &amp; Diagrams:</b> Close encounters (with Monte Carlo uncertainties), stellar streams, "
+                f"wide binaries, HRD / (U,V) / Toomre / AVR / Z-profile, plus single &amp; binary NS/BH progenitors</li>"
                 f"<li><b>MP4 Video Recording:</b> Real-time (1:1) &amp; Smooth 25 FPS (full native GUI)</li>"
                 f"</ul>"
                 f"<p>Created completely by Gemini 4 Neon in Antigravity under the guidance of "
-                f"Michael Hunnekuhl "
+                f"Michael Hunnekuhl; corrections in v1.2.0 with Claude Opus 5.5 "
                 f"(<a href='mailto:michael_hunnekuhl@web.de'>michael_hunnekuhl@web.de</a>)</p>"
             )
         QMessageBox.about(self, tr("dlg_about_title", app=tr("app_name")), txt)
@@ -2097,6 +2479,7 @@ class MainWindow(QMainWindow):
         if get_language() == code:
             return
         set_language(code)
+        apply_number_locale(code)
         self._retranslate_ui()
         self._save_session_state()
 
@@ -2115,7 +2498,7 @@ class MainWindow(QMainWindow):
         self.cmb_record_mode.blockSignals(False)
         self._update_header_subtitle()
 
-        for idx, k in enumerate(["tab_stars", "tab_exo", "tab_time", "tab_view", "tab_spacemouse"]):
+        for idx, k in enumerate(["tab_stars", "tab_exo", "tab_time", "tab_view", "tab_spacemouse", "tab_analysis"]):
             self.tabs.setTabText(idx, tr(k))
 
         # Tab 1
@@ -2178,6 +2561,15 @@ class MainWindow(QMainWindow):
         self.lbl_mouse_zoom.setText(tr("lbl_mouse_zoom"))
         self.lbl_mouse_zoom_sm.setText(tr("lbl_mouse_zoom"))
         self.grp_star_vis.setTitle(tr("grp_star_vis"))
+        self.lbl_color_mode.setText(tr("lbl_color_mode"))
+        for i, ck in enumerate([
+            "color_mode_spectral",
+            "color_mode_speed",
+            "color_mode_population",
+            "color_mode_vertical_w",
+            "color_mode_stream",
+        ]):
+            self.cmb_color_mode.setItemText(i, tr(ck))
         self.lbl_size_mode.setText(tr("lbl_size_mode"))
         self.cmb_size_mode.setItemText(0, tr("size_mode_radius"))
         self.cmb_size_mode.setItemText(1, tr("size_mode_lum"))
@@ -2193,6 +2585,13 @@ class MainWindow(QMainWindow):
             self._spec_checks["D"].setText(tr("spec_d"))
         if "NS" in self._spec_checks:
             self._spec_checks["NS"].setText(tr("spec_ns"))
+        self.grp_progenitors.setTitle(tr("grp_progenitors"))
+        self.lbl_prog_mode.setText(tr("lbl_prog_mode"))
+        for i, pk in enumerate(["prog_mode_none", "prog_mode_ns", "prog_mode_bh", "prog_mode_both"]):
+            self.cmb_prog_mode.setItemText(i, tr(pk))
+        self.chk_prog_binaries.setText(tr("chk_prog_binaries"))
+        self.chk_prog_isolate.setText(tr("chk_prog_isolate"))
+        self._update_progenitor_summary()
         self.grp_overlays.setTitle(tr("grp_overlays"))
         self.chk_grid.setText(tr("chk_grid"))
         self.chk_shells.setText(tr("chk_shells"))
@@ -2245,6 +2644,12 @@ class MainWindow(QMainWindow):
         self.grp_mouse.setTitle(tr("grp_mouse_help"))
         self.lbl_mouse_help.setText(tr("lbl_mouse_help"))
 
+        # Tab 6 (Analysis) + Diagrams Dialog
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.retranslate_ui()
+        if self._diagrams_dialog is not None:
+            self._diagrams_dialog.retranslate_ui()
+
         self._populate_star_list()
         self._populate_exoplanet_list()
         self._update_star_info_panel(self.gl_widget.selected_id)
@@ -2256,12 +2661,13 @@ class MainWindow(QMainWindow):
     # =========================================================================
     def _collect_state_dict(self) -> Dict:
         return {
-            "catalog_radius_version": 150,
+            "catalog_radius_version": 201,
             "language": get_language(),
             "epoch_year": self.gl_widget.current_year,
             "camera_mode": self.gl_widget.camera.mode,
             "flight_speed_ly_s": self.gl_widget.camera.flight_speed_ly_s,
             "mouse_zoom_sensitivity": self.gl_widget.camera.mouse_zoom_sensitivity,
+            "star_color_mode": self.gl_widget.star_color_mode,
             "star_size_mode": self.gl_widget.star_size_mode,
             "star_size_mult": self.gl_widget.star_size_mult,
             "star_glow_strength": self.gl_widget.star_glow_strength,
@@ -2288,8 +2694,17 @@ class MainWindow(QMainWindow):
         }
 
     def _apply_state_dict(self, data: Dict) -> None:
+        """Apply a saved state completely; with an invalid value the previous state is restored and the error raised."""
         if not isinstance(data, dict):
-            return
+            raise ValueError("invalid state file")
+        before = self._collect_state_dict()
+        try:
+            self._apply_state_values(data)
+        except Exception as exc:
+            self._apply_state_values(before)
+            raise ValueError(f"invalid state file: {exc}") from exc
+
+    def _apply_state_values(self, data: Dict) -> None:
         if "visual_settings" in data:
             self.gl_widget.apply_visual_settings(VisualSettings.from_dict(data["visual_settings"]))
             self._sync_grid_ui_from_settings()
@@ -2301,6 +2716,10 @@ class MainWindow(QMainWindow):
             self.sld_fly_speed.setValue(int(round(float(data["flight_speed_ly_s"]))))
         if "mouse_zoom_sensitivity" in data:
             self.sld_mouse_zoom.setValue(int(round(float(data["mouse_zoom_sensitivity"]) * 100)))
+        if "star_color_mode" in data:
+            cm = str(data["star_color_mode"])
+            if cm in COLOR_MODES:
+                self.cmb_color_mode.setCurrentIndex(COLOR_MODES.index(cm))
         if "star_size_mode" in data:
             self.cmb_size_mode.setCurrentIndex(1 if data["star_size_mode"] == "luminosity" else 0)
         if "star_size_mult" in data:
@@ -2309,9 +2728,9 @@ class MainWindow(QMainWindow):
             self.sld_star_glow.setValue(int(round(float(data["star_glow_strength"]) * 100)))
         if "max_distance_ly" in data:
             saved_d = float(data["max_distance_ly"])
-            # Upgrade legacy 100-ly default session cleanly to the expanded 150-ly catalog
-            if data.get("catalog_radius_version", 0) < 150 and saved_d <= 100.5 and self.sld_max_dist.maximum() >= 150:
-                saved_d = 150.0
+            # Upgrade legacy 100-ly / 150-ly (incl. 155/160 ly slider max) sessions cleanly to 200 ly
+            if data.get("catalog_radius_version", 0) < 201 and saved_d <= 165.0 and self.sld_max_dist.maximum() >= 200:
+                saved_d = 200.0
             self.sld_max_dist.setValue(min(self.sld_max_dist.maximum(), int(round(saved_d))))
         if "max_app_mag" in data:
             self.sld_max_mag.setValue(int(round(float(data["max_app_mag"]) * 10)))
@@ -2428,13 +2847,17 @@ class MainWindow(QMainWindow):
             if self._is_borderless_fullscreen:
                 self.act_fullscreen.setChecked(False)
             else:
-                self.gl_widget.clear_selection()
+                self._clear_all_selection_and_highlights()
             event.accept()
             return
         super().keyPressEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._save_session_state()
+        if self._diagrams_dialog is not None:
+            self._diagrams_dialog.close()
+        if hasattr(self, "analysis_panel"):
+            self.analysis_panel.shutdown_workers()
         if self.recorder.is_recording:
             self._rec_timer.stop()
             self.gl_widget.stop_video_capture()

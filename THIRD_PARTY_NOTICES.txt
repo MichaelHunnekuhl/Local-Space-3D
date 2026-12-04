@@ -1,7 +1,7 @@
 THIRD-PARTY SOFTWARE AND DATA NOTICES
 =====================================
-Local Space 3D Simulation, Build 2026_11_29 (v1.0.0)
-Prepared: 2026-11-29
+Local Space 3D Simulation, Build 2026_12_02 (v1.2.0)
+Prepared: 2026-12-02
 
 This source release does not bundle Python, a virtual environment, a frozen
 executable, or installed Python packages. requirements.txt instructs pip to
@@ -15,7 +15,10 @@ This release DOES bundle:
     support on Windows, redistributed under the BSD-3-Clause license option
     of libusb/hidapi (Section 2 below), and
 (b) compiled astronomical reference datasets in data/ derived from public
-    scientific archives (Section 4 below).
+    scientific archives (Section 4 below), and
+(c) reference tables in tools/reference/ extracted from these archives and
+    used for the catalog cleanup and the regression tests, together with
+    the cleanup log tools/catalog_cleanup_log.csv (Section 4 below).
 
 These identification notices do not replace the license files accompanying
 installed packages and their embedded components. Dependency, library, and
@@ -27,7 +30,8 @@ Local Space 3D Simulation source code and support files.
 
 PySide6 6.12.0 / Qt for Python (requirement: PySide6>=6.6.0)
 Purpose: graphical user interface (Qt Core, Gui, Widgets, OpenGLWidgets),
-menus, dialogs, 2D HUD overlay, and window management.
+menus, dialogs, 2D HUD overlay, interactive 2D astrophysics diagrams, and
+window management.
 Open-source package metadata identifies:
 LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only.
 Commercial licensing is also available from Qt. Individual Qt modules and
@@ -41,14 +45,17 @@ This project does not relicense Qt, PySide6, or Shiboken.
 
 PyOpenGL 3.1.10 (requirement: PyOpenGL>=3.1.7)
 Purpose: hardware-accelerated 3D OpenGL rendering (GLSL shaders, VBO/IBO
-star billboards, 3D star spheres, Galactic grid, trails, PBO frame capture).
+star billboards, 3D star spheres, Galactic grid, trails, binary links,
+encounter overlays, and PBO frame capture).
 License: BSD-3-Clause (with retained third-party notices for wrapper code).
 Project: https://pyopengl.sourceforge.net/
 License: https://github.com/mcfletch/pyopengl/blob/master/license.txt
 
 NumPy 2.4.6 (requirement: numpy>=1.24.0)
 Purpose: vectorized astrometric coordinate transformations, 6D kinematics,
-Galactic potential propagation, projection math, and GPU vertex buffers.
+Galactic potential propagation, Monte Carlo uncertainty propagation,
+3D (U, V, W) DBSCAN clustering, wide-binary spatial hashing, 2D diagram
+rasterization, projection math, and GPU vertex buffers.
 Project code: BSD-3-Clause. Binary distributions can include additional
 components with their own licenses (for example BLAS/runtime libraries);
 the package metadata lists BSD-3-Clause AND 0BSD AND MIT AND Zlib AND
@@ -145,9 +152,11 @@ README_GER.txt are not themselves such a binary Python distribution.
 4. ASTRONOMICAL CATALOGS AND ONLINE DATA SERVICES
 
 A. ESA Gaia Data Release 3 (Gaia DR3)
-Used in: data/local_stars_150ly.json.gz and optional live catalog expansion
-via Gaia DR3 TAP mirrors (NOIRLab Astro Data Lab, ESA Gaia Archive, CDS
-VizieR).
+Used in: data/local_stars_200ly.json.gz, the reference tables
+tools/reference/gaia_gcns.csv.gz and tools/reference/gaia_photometry.csv.gz,
+and optional live catalog expansion via Gaia DR3 TAP mirrors (NOIRLab Astro
+Data Lab, ESA Gaia Archive, CDS VizieR), including astrometric measurement uncertainties (parallax_error,
+pmra_error, pmdec_error, radial_velocity_error) and RUWE quality filtering.
 Required ESA/DPAC Acknowledgment:
 "This work has made use of data from the European Space Agency (ESA) mission
 Gaia (https://www.cosmos.esa.int/gaia), processed by the Gaia Data
@@ -165,12 +174,13 @@ Project: https://codeberg.org/astronexus/hyg
 Archived mirror: https://github.com/astronexus/HYG-Database
 License: Creative Commons Attribution-ShareAlike 4.0 International
 (CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
-Modifications made: Filtered to stars within 150.5 light-years, cross-
-matched by Hipparcos ID and sky coordinates against ESA Gaia DR3 to enrich
-proper names, Bayer/Flamsteed designations, HD/HIP/Gliese IDs, spectral
-classifications, and bright stars missing from Gaia DR3, and serialized as
-gzip-compressed JSON in data/local_stars_150ly.json.gz. In accordance with
-CC BY-SA 4.0, data/local_stars_150ly.json.gz is shared under CC BY-SA 4.0.
+Modifications made: Filtered to stars within 200 light-years, cross-matched
+by Hipparcos ID and sky coordinates against quality-filtered ESA Gaia DR3
+to enrich proper names, Bayer/Flamsteed designations, HD/HIP/Gliese IDs,
+spectral classifications, and bright stars missing from Gaia DR3, and
+serialized as gzip-compressed JSON in data/local_stars_200ly.json.gz. In
+accordance with CC BY-SA 4.0, data/local_stars_200ly.json.gz is shared
+under CC BY-SA 4.0.
 
 C. NASA Exoplanet Archive (Planetary Systems Composite Parameters: pscomppars)
 Used in: data/exoplanets_local.json.gz and optional live exoplanet sync.
@@ -182,14 +192,56 @@ Program."
 Portal: https://exoplanetarchive.ipac.caltech.edu/
 
 D. SIMBAD Astronomical Database (CDS, Strasbourg, France)
-Used optionally when looking up individual stars by name via SIMBAD TAP.
+Used optionally when looking up individual stars by name via SIMBAD TAP, and
+for the HIP-Gaia identifications in tools/reference/hip_gaia_simbad.csv.
+"This research has made use of the SIMBAD database, operated at CDS,
+Strasbourg, France."
 Portal: https://simbad.cds.unistra.fr/simbad/
 
-E. Curated Astrophysical Reference Notes
-The description for Gaia DR3 5544743925212648320 (WD 0810-353) cites:
-J. D. Landstreet, E. Villaver & S. Bagnulo (2023), "Not so fast, not so
-furious: just magnetic", The Astrophysical Journal, 952(2), 129.
-https://doi.org/10.3847/1538-4357/acdac8
+E. VizieR Catalogs and Tables
+- Gaia Catalogue of Nearby Stars (Smart et al. 2021, VizieR J/A+A/649/A6):
+  membership list (tools/reference/gaia_gcns.csv.gz).
+- White dwarfs in Gaia EDR3 (Gentile Fusillo et al. 2021, VizieR
+  J/MNRAS/508/3877): temperatures for the colour relation.
+- Hipparcos, the New Reduction (van Leeuwen 2007, A&A 474, 653, VizieR
+  I/311): astrometry of bright stars (tools/reference/hip2.tsv).
+"This research has made use of the VizieR catalogue access tool, CDS,
+Strasbourg, France."
+- M. J. Pecaut & E. E. Mamajek (2013), ApJS 208, 9, and the online table by
+  E. Mamajek: temperature and radius calibration of dwarfs.
+- E. M. Levesque et al. (2005), ApJ 628, 973: red supergiants.
+- N. P. Gentile Fusillo et al. (2021), MNRAS 508, 3877 (VizieR
+  J/MNRAS/508/3877): white dwarfs (check and colour-temperature relation).
+- A. Mucciarelli, M. Bellazzini & D. Massari (2021), A&A 653, A90:
+  colour-temperature relation of giants.
+- M. Riello et al. (2021), A&A 649, A3: BP/RP flux excess.
+- L. Casagrande & D. A. VandenBerg (2018), MNRAS 479, L102: Gaia magnitudes
+  of the Sun.
+- J. Gagne et al. (2018), ApJ 856, 23 (BANYAN Sigma): moving groups.
+- K. El-Badry, H.-W. Rix & T. M. Heintz (2021), MNRAS 506, 2269: method of
+  the wide-binary search.
+
+F. Curated Astrophysical Reference Literature
+The catalog metadata, quality filters, uncertainty models, and
+interacting-binary remnant progenitor annotations cite:
+- J. D. Landstreet, E. Villaver & S. Bagnulo (2023), "Not so fast, not so
+  furious: just magnetic" (WD 0810-353), ApJ 952(2), 129.
+  https://doi.org/10.3847/1538-4357/acdac8
+- C. A. L. Bailer-Jones (2022), "Stars That Approach within One Parsec of
+  the Sun: New and More Accurate Encounters Identified in Gaia Data Release
+  3", ApJL 935, L9. https://doi.org/10.3847/2041-8213/ac816a
+- C. Fabricius et al. (2021), A&A 649, A5; R. L. Smart et al. (2021, Gaia
+  Catalogue of Nearby Stars), A&A 649, A6; J. Rybizki et al. (2022), MNRAS
+  510, 2597 (Gaia DR3 astrometric quality & crowded-field spurious solutions).
+- P. Kervella et al. (2022), "The binary system of the Be star Achernar",
+  A&A 667, A111. https://doi.org/10.1051/0004-6361/202244009
+- W. Landsman, T. Simon & P. Bergeron (1993), PASP 105, 841; D. Wonnacott,
+  B. J. Kellett & D. J. Stickland (1993), MNRAS 262, 277 (IK Pegasi).
+- J. Munday et al. (2025), "A super-Chandrasekhar mass type Ia supernova
+  progenitor at 49 pc set to detonate in 23 Gyr" (WDJ181058.67+311940.94),
+  Nature Astronomy. https://doi.org/10.1038/s41550-025-02528-4
+- A. Heger et al. (2003), ApJ 591, 288; T. Sukhbold et al. (2016), ApJ
+  821, 38 (core-collapse neutron star and black hole mass thresholds).
 
 
 5. HARDWARE, MANUALS, AND TRADEMARKS

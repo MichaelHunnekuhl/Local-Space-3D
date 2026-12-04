@@ -1,5 +1,9 @@
 """Modern dark-theme QSS stylesheet for the PySide6 interface (matching Solar System 3D)."""
 
+from pathlib import Path
+
+_ICON_DIR = (Path(__file__).resolve().parent / "icons").as_posix()
+
 DARK_SPACE_QSS = """
 QMainWindow, QDialog {
     background-color: #0e131f;
@@ -89,10 +93,10 @@ QTabBar::tab {
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 7px 8px;
-    margin-right: 2px;
+    padding: 6px 6px;
+    margin-right: 1px;
     font-weight: 600;
-    font-size: 8.6pt;
+    font-size: 8.3pt;
 }
 
 QTabBar::tab:selected {
@@ -194,6 +198,45 @@ QLineEdit, QDateTimeEdit, QSpinBox, QDoubleSpinBox, QComboBox {
 
 QLineEdit:focus, QDateTimeEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus {
     border-color: #38bdf8;
+}
+
+/* Clearly visible up/down buttons of spin boxes */
+QAbstractSpinBox {
+    padding-right: 20px;
+}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 18px;
+    background-color: #1d2c46;
+    border-left: 1px solid #283a59;
+}
+QAbstractSpinBox::up-button {
+    subcontrol-position: top right;
+    border-top-right-radius: 5px;
+    border-bottom: 1px solid #283a59;
+}
+QAbstractSpinBox::down-button {
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 5px;
+}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {
+    background-color: #263b5e;
+}
+QAbstractSpinBox::up-arrow {
+    image: url(@ICONS@/spin_up.svg);
+    width: 10px;
+    height: 7px;
+}
+QAbstractSpinBox::down-arrow {
+    image: url(@ICONS@/spin_down.svg);
+    width: 10px;
+    height: 7px;
+}
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {
+    image: url(@ICONS@/spin_up_off.svg);
+}
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {
+    image: url(@ICONS@/spin_down_off.svg);
 }
 
 QComboBox::drop-down {
@@ -371,4 +414,4 @@ QLabel#BadgeDisconnected {
     border-radius: 5px;
     padding: 4px 8px;
 }
-"""
+""".replace("@ICONS@", _ICON_DIR)

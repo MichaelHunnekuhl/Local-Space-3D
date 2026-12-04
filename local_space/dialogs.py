@@ -51,6 +51,7 @@ class _GaiaFetchWorker(QThread):
         self.max_mag = max_mag
         self.only_rv = only_rv
         self.max_rows = max_rows
+        self.info: Dict = {}
 
     def run(self) -> None:
         try:
@@ -60,6 +61,7 @@ class _GaiaFetchWorker(QThread):
                 only_with_rv=self.only_rv,
                 max_rows=self.max_rows,
                 progress_cb=lambda m: self.status_msg.emit(m),
+                info=self.info,
             )
             self.finished_ok.emit(stars)
         except Exception as exc:
@@ -73,10 +75,11 @@ class _SingleStarWorker(QThread):
     def __init__(self, query: str) -> None:
         super().__init__()
         self.query = query
+        self.info: Dict = {}
 
     def run(self) -> None:
         try:
-            star = fetch_single_star_by_name(self.query)
+            star = fetch_single_star_by_name(self.query, info=self.info)
             self.finished_star.emit(star)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -142,9 +145,9 @@ class GaiaCatalogDialog(QDialog):
         f_g.addRow(tr("lbl_gaia_mag"), self.spn_mag)
 
         self.spn_rows = QSpinBox()
-        self.spn_rows.setRange(500, 45000)
-        self.spn_rows.setSingleStep(1000)
-        self.spn_rows.setValue(12000)
+        self.spn_rows.setRange(500, 300000)
+        self.spn_rows.setSingleStep(10000)
+        self.spn_rows.setValue(100000)
         f_g.addRow(tr("lbl_gaia_rows"), self.spn_rows)
 
         self.chk_only_rv = QCheckBox(tr("chk_gaia_rv"))
@@ -228,21 +231,53 @@ class GaiaCatalogDialog(QDialog):
         w.start()
 
     def _on_gaia_done(self, stars: list) -> None:
+        w = self._worker
+        info = dict(w.info) if isinstance(w, _GaiaFetchWorker) else {}
         added = self.catalog.merge_and_save_gaia_stars(stars, replace_cache=False)
-        self._set_busy(False)
         rv_n = sum(1 for s in stars if s.has_rv)
+        log_path = self.catalog.log_gaia_download(
+            download_type="gaia_dr3_batch",
+            stars_downloaded=len(stars),
+            stars_newly_cached=added,
+            stars_with_rv=rv_n,
+            query_params={
+                "max_distance_ly": float(w.max_dist_ly),
+                "max_mag_g": float(w.max_mag),
+                "only_with_rv": bool(w.only_rv),
+                "max_rows": int(w.max_rows),
+                **info,
+            },
+            quality_filter_applied=True,
+            target_file=self.catalog.cache_dir / "gaia_stars.json.gz",
+        )
+        self._set_busy(False)
         if get_language() == "de":
             msg = (
-                f"Erfolgreich! {fmt_int(len(stars))} Gaia-DR3-Sterne empfangen ({fmt_int(rv_n)} mit 3D-RV), "
-                f"{fmt_int(added)} neu im Cache. Gesamt geladen: {fmt_int(len(self.catalog.stars))} Sterne."
+                f"Erfolgreich! {fmt_int(len(stars))} qualitätsgeprüfte Gaia-DR3-Sterne empfangen "
+                f"({fmt_int(rv_n)} mit 3D-RV), {fmt_int(added)} neu im Cache. "
+                f"Gesamt geladen: {fmt_int(len(self.catalog.stars))} Sterne. "
+                f"Protokoll: {log_path.name}"
             )
         else:
             msg = (
-                f"Success! Received {fmt_int(len(stars))} Gaia DR3 stars ({fmt_int(rv_n)} with 3D RV), "
-                f"{fmt_int(added)} newly cached. Total loaded: {fmt_int(len(self.catalog.stars))} stars."
+                f"Success! Received {fmt_int(len(stars))} quality-filtered Gaia DR3 stars "
+                f"({fmt_int(rv_n)} with 3D RV), {fmt_int(added)} newly cached. "
+                f"Total loaded: {fmt_int(len(self.catalog.stars))} stars. "
+                f"Log: {log_path.name}"
             )
+        warn = ""
+        if info.get("truncated"):
+            warn = tr(
+                "gaia_truncated",
+                rows=fmt_int(w.max_rows),
+                complete=fmt_int(int(info["complete_to_ly"])),
+                wanted=fmt_int(int(w.max_dist_ly)),
+            )
+            msg += "\n⚠ " + warn
         self.lbl_status.setText(msg)
         self.catalog_updated.emit("")
+        if warn:
+            QMessageBox.warning(self, tr("msg_notice"), warn)
 
     def _start_single_fetch(self) -> None:
         q = self.txt_single.text().strip()
@@ -265,12 +300,28 @@ class GaiaCatalogDialog(QDialog):
                 else "Star not found or no valid parallax available."
             )
             return
-        self.catalog.add_custom_stars([star])
-        self.lbl_status.setText(
-            f"Hinzugefügt: {star.name} ({star.spectral_type}, {star.distance_ly:.1f} Lj)"
-            if get_language() == "de"
-            else f"Added: {star.name} ({star.spectral_type}, {star.distance_ly:.1f} ly)"
+        w = self._worker
+        info = dict(w.info) if isinstance(w, _SingleStarWorker) else {}
+        query = w.query if isinstance(w, _SingleStarWorker) else self.txt_single.text().strip()
+        added = self.catalog.add_custom_stars([star])
+        log_path = self.catalog.log_gaia_download(
+            download_type="single_star_lookup",
+            stars_downloaded=1,
+            stars_newly_cached=added,
+            stars_with_rv=1 if star.has_rv else 0,
+            query_params={"query": query, "star_id": star.star_id, "name": star.name, **info},
+            quality_filter_applied=bool(info.get("quality_checked")),
+            target_file=self.catalog.cache_dir / "custom_stars.json",
         )
+        if info.get("quality_passed"):
+            q_txt = ""
+        else:
+            q_txt = "\n⚠ " + tr("single_quality_failed" if info.get("quality_checked") else "single_quality_unknown")
+        self.lbl_status.setText((
+            f"Hinzugefügt: {star.name} ({star.spectral_type}, {star.distance_ly:.1f} Lj) — Protokoll: {log_path.name}"
+            if get_language() == "de"
+            else f"Added: {star.name} ({star.spectral_type}, {star.distance_ly:.1f} ly) — Log: {log_path.name}"
+        ) + q_txt)
         self.catalog_updated.emit(star.star_id)
 
     def _import_local_file(self) -> None:
@@ -383,19 +434,22 @@ class ExoplanetSyncDialog(QDialog):
         w.start()
 
     def _on_done(self, records: list) -> None:
-        linked = self.catalog.save_exoplanets_cache(records)
+        linked, backup_path, log_path = self.catalog.save_exoplanets_cache(
+            records, max_distance_ly=float(self.spn_radius.value())
+        )
         self.btn_start.setEnabled(True)
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
+        bk_note = f" | Backup: {backup_path.name}" if backup_path is not None else ""
         if get_language() == "de":
             self.lbl_status.setText(
                 f"Synchronisiert! {fmt_int(len(records))} Planeten abgerufen, "
-                f"{fmt_int(linked)} mit geladenen Sternen verknüpft."
+                f"{fmt_int(linked)} mit geladenen Sternen verknüpft.{bk_note} | Protokoll: {log_path.name}"
             )
         else:
             self.lbl_status.setText(
                 f"Synced! Fetched {fmt_int(len(records))} planets, "
-                f"{fmt_int(linked)} linked to loaded stars."
+                f"{fmt_int(linked)} linked to loaded stars.{bk_note} | Log: {log_path.name}"
             )
         self.exoplanets_updated.emit()
 
@@ -599,8 +653,8 @@ class HelpControlsDialog(QDialog):
         if get_language() == "de":
             html = """
             <h2 style='color:#7dd3fc;'>Lokale Stellare Umgebung 3D-Simulation</h2>
-            <p>Interaktive 3D-Flugsimulation unserer galaktischen Nachbarschaft (initial 150 Lichtjahre,
-            per <b>ESA Gaia DR3</b> und lokalem Import beliebig erweiterbar) mit präziser 6D-Zeitevolution
+            <p>Interaktive 3D-Flugsimulation unserer galaktischen Nachbarschaft (initial 200 Lichtjahre,
+            per <b>ESA Gaia DR3</b> und lokalem Import beliebig erweiterbar) mit Zeitevolution über ±5 Mio. Jahre
             und bestätigten Exoplaneten aus dem <b>NASA Exoplanet Archive</b>.</p>
 
             <h3 style='color:#93c5fd;'>Maus- &amp; Tastatursteuerung</h3>
@@ -623,10 +677,10 @@ class HelpControlsDialog(QDialog):
             <h3 style='color:#93c5fd;'>Zeitevolution (Gaia DR3 &amp; Hipparcos)</h3>
             <ul>
               <li>Berechnet 3D-Positionen und Raumgeschwindigkeiten (U, V, W) aus Parallaxe, Eigenbewegung und Radialgeschwindigkeit.</li>
-              <li>Wählbar zwischen exakter linearer Kinematik und <b>Galaktischem Potenzial</b> (Epizykel + vertikale Scheiben-Oszillation).</li>
+              <li>Wählbar zwischen exakter linearer Kinematik und <b>Galaktischem Potenzial</b> (Hill-/Epizykelnäherung + vertikale Oszillation).</li>
               <li>Presets für berühmte Sternbegegnungen: <b>Barnards Pfeilstern</b> (+9.800 J.), <b>Alpha Centauri</b> (+27.700 J.),
-                  <b>Ross 248</b> (+36.000 J.), <b>Gliese 445</b> (+44.000 J.), <b>Scholz' Stern</b> (-70.000 J.) und
-                  <b>Gliese 710</b> (+1,29 Mio. J. durch die Oortsche Wolke!).</li>
+                  <b>Ross 248</b> (+36.000 J.), <b>Gliese 445</b> (+44.000 J.), <b>Scholz' Stern</b> (-78.400 J.) und
+                  <b>Gliese 710</b> (+1,296 Mio. J. durch die Oortsche Wolke!).</li>
             </ul>
 
             <h3 style='color:#93c5fd;'>Tastenkürzel</h3>
@@ -634,8 +688,8 @@ class HelpControlsDialog(QDialog):
               <li><b>Leertaste:</b> Zeitevolution starten / pausieren</li>
               <li><b>F:</b> Zwischen Freiem Flug (6DOF) und Orbit-Modus umschalten</li>
               <li><b>R:</b> Kamera auf aktuellen Fokus-Stern zurücksetzen</li>
-              <li><b>4 / 1 / 2 / 3:</b> 150-Lj- / 100-Lj-Übersicht / 25-Lj-Nahbereich / 50-Lj-Umgebung</li>
-              <li><b>T / E:</b> Galaktischer Nordpol (Draufsicht) / Galaktische Ebene (Seitenansicht)</li>
+              <li><b>5 / 4 / 1 / 2 / 3:</b> 200-Lj- / 150-Lj- / 100-Lj-Übersicht / 25-Lj-Nahbereich / 50-Lj-Umgebung</li>
+              <li><b>T / V:</b> Galaktischer Nordpol (Draufsicht) / Galaktische Ebene (Seitenansicht)</li>
               <li><b>Strg+R:</b> MP4-Videoaufzeichnung starten / stoppen</li>
               <li><b>Strg+P:</b> 3D-Screenshot (PNG) speichern</li>
               <li><b>F11 / Esc:</b> Randlosen Vollbildmodus umschalten</li>
@@ -644,8 +698,8 @@ class HelpControlsDialog(QDialog):
         else:
             html = """
             <h2 style='color:#7dd3fc;'>Local Stellar Neighborhood 3D Simulation</h2>
-            <p>Interactive 3D flight simulation of our local galactic neighborhood (initially 150 light-years,
-            expandable via <b>ESA Gaia DR3</b> and local catalog imports) with precise 6D time evolution
+            <p>Interactive 3D flight simulation of our local galactic neighborhood (initially 200 light-years,
+            expandable via <b>ESA Gaia DR3</b> and local catalog imports) with time evolution over ±5 Myr
             and confirmed exoplanets from the <b>NASA Exoplanet Archive</b>.</p>
 
             <h3 style='color:#93c5fd;'>Mouse &amp; Keyboard Controls</h3>
@@ -668,8 +722,8 @@ class HelpControlsDialog(QDialog):
               <li><b>Space:</b> Play / Pause time evolution</li>
               <li><b>F:</b> Toggle Free Flight / Orbit mode</li>
               <li><b>R:</b> Reset camera to focused star</li>
-              <li><b>4 / 1 / 2 / 3:</b> 150 ly / 100 ly Overview / 25 ly Close-Up / 50 ly Region</li>
-              <li><b>T / E:</b> North Galactic Pole (Top) / Galactic Plane (Side)</li>
+              <li><b>5 / 4 / 1 / 2 / 3:</b> 200 ly / 150 ly / 100 ly Overview / 25 ly Close-Up / 50 ly Region</li>
+              <li><b>T / V:</b> North Galactic Pole (Top) / Galactic Plane (Side)</li>
               <li><b>Ctrl+R:</b> Start / Stop MP4 video recording</li>
               <li><b>Ctrl+P:</b> Save 3D PNG screenshot</li>
               <li><b>F11 / Esc:</b> Toggle borderless fullscreen</li>

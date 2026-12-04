@@ -1,33 +1,38 @@
 cff-version: 1.2.0
 message: >-
   If you use Local Space 3D Simulation in your work, please cite this
-  software and identify the build, simulation epoch, kinematics model
+  software and identify the version, simulation epoch, kinematics model
   (linear or Galactic epicyclic potential), catalog radius/data release
   (Gaia DR3, HYG v4.0, NASA Exoplanet Archive), and dependency versions
   used where relevant.
 title: Local Space 3D Simulation
 type: software
-version: "Build 2026_11_29"
-date-released: "2026-11-29"
+version: "v1.2.0"
+date-released: "2026-12-02"
 license: Apache-2.0
 authors:
   - family-names: Hunnekuhl
     given-names: Michael
     email: michael_hunnekuhl@web.de
 abstract: >-
-  An interactive, hardware-accelerated Python 3D flight simulation of the
-  Solar System's local interstellar neighborhood up to 150 light-years
-  (expandable via ESA Gaia DR3 TAP, SIMBAD lookup, and custom CSV/JSON
-  imports). Built with PySide6 and OpenGL, the application renders 39,765
-  real stars with temperature-graded spectral colors, physical-radius or
-  luminosity scaling, and distinct classification symbols for Red Giants,
-  White Dwarfs, and Neutron Stars. It supports 6D time evolution using
-  linear space motion or a Milky Way epicyclic/vertical potential, 3D
-  motion trails, velocity vectors, confirmed exoplanet systems from the
-  NASA Exoplanet Archive with close-up schematic orbits, a customizable
-  Galactic reference grid, standard mouse/keyboard and 3Dconnexion
-  SpaceMouse (6DOF) navigation, bilingual German/English UI, and native
-  full-GUI MP4 video recording.
+  An interactive, hardware-accelerated Python 3D flight simulation and
+  astrophysical analysis tool of the Solar System's local interstellar
+  neighborhood up to 200 light-years (expandable via ESA Gaia DR3 TAP with
+  automatic astrometry quality filtering, SIMBAD lookup, and custom CSV/JSON
+  imports). Built with PySide6, OpenGL, and pure NumPy, v1.2.0 renders
+  73,190 objects (including the Sun; 48,989 with radial velocity, 268 Red
+  Giants, 3,973 White Dwarfs, 1,121 L/T/Y objects; main criterion: Gaia
+  Catalogue of Nearby Stars) and 1,157 exoplanets around 758 host stars from the NASA Exoplanet
+  Archive. Beyond time evolution (linear space motion or Milky Way
+  epicyclic/vertical potential), it provides a star-to-star close encounter
+  finder with Monte Carlo uncertainty propagation, moving-group and 3D
+  (U, V, W) DBSCAN stellar stream analysis, interactive 2D astrophysics
+  diagrams (dynamic-axis HRD/CMD, Galactic U-V plane, Toomre diagram,
+  Age-Velocity-Dispersion Relation, and volume-corrected vertical Z-height
+  profile) with two-way 3D viewport coupling and PNG export, a wide-binary
+  and multiple-system finder, single-star and interacting-binary Neutron Star
+  and Black Hole progenitor filtering, 3Dconnexion SpaceMouse (6DOF) support,
+  bilingual German/English UI, and native full-GUI MP4 video recording.
 keywords:
   - astronomy
   - astrophysics
@@ -37,6 +42,11 @@ keywords:
   - exoplanets
   - 3D visualization
   - stellar kinematics
+  - close stellar encounters
+  - stellar streams
+  - Hertzsprung-Russell diagram
+  - wide binaries
+  - remnant progenitors
   - OpenGL
   - PySide6
   - SpaceMouse

@@ -1,14 +1,17 @@
 Local Space 3D Simulation
-Build 2026_11_29 (v1.0.0)
+Build 2026_12_02 (v1.2.0)
 Copyright (c) 2026 Michael Hunnekuhl
 Contact: michael_hunnekuhl@web.de
 
 CODE AND SUPPORT FILES
-The original application source code (main.py and the local_space package),
-the Windows installation and start files (setup_venv.bat,
-start_local_space.bat), the README files (README_EN.txt, README_GER.txt),
-the requirements list (requirements.txt), and the citation metadata
-(CITATION.cff) are released under the Apache License, Version 2.0.
+The original application source code (main.py and the local_space package,
+including its icons subfolder), the regression tests (tests/), the catalog
+cleanup script (tools/clean_catalog.py), the Windows installation and start
+files (setup_venv.bat, start_local_space.bat), the README and technical
+overview files (README.md, README_EN.txt, README_GER.txt,
+DETAILS_LOCAL_SPACE_3D.pdf, DETAILS_LOCAL_SPACE_3D_EN.pdf), the requirements
+list (requirements.txt), and the citation metadata (CITATION.cff) are
+released under the Apache License, Version 2.0.
 See LICENSE for the complete terms.
 SPDX identifier: Apache-2.0.
 
@@ -22,23 +25,35 @@ project. See THIRD_PARTY_NOTICES.txt for the full copyright notice and
 license text.
 
 BUNDLED ASTRONOMICAL CATALOG DATA
-The bundled catalog files in the data/ folder (local_stars_150ly.json.gz
+The bundled catalog files in the data/ folder (local_stars_200ly.json.gz
 and exoplanets_local.json.gz) are compiled from public astronomical
 archives and retain their respective source attributions and license terms:
 - ESA Gaia Data Release 3 (Gaia DR3): open scientific data from the
-  European Space Agency (ESA) mission Gaia, processed by DPAC.
+  European Space Agency (ESA) mission Gaia, processed by DPAC. Quality-
+  filtered in v1.1.0 (unpublished test version) to remove crowded-field spurious parallax solutions
+  (e.g., Galactic Bulge blending artifacts).
 - HYG Database v4.0 (David Nash / AstroNexus; compiling Hipparcos, Yale
   Bright Star, and Gliese catalogs): licensed under Creative Commons
   Attribution-ShareAlike 4.0 International (CC BY-SA 4.0). Because
-  data/local_stars_150ly.json.gz incorporates stellar names, identifiers,
+  data/local_stars_200ly.json.gz incorporates stellar names, identifiers,
   spectral classifications, and bright stars derived from HYG v4.0, that
   compiled star catalog file is shared under CC BY-SA 4.0 (not Apache-2.0).
   License: https://creativecommons.org/licenses/by-sa/4.0/
 - NASA Exoplanet Archive (pscomppars table, Caltech/IPAC for NASA): public
   scientific data; see THIRD_PARTY_NOTICES.txt for required acknowledgments.
 
+BUNDLED REFERENCE DATA AND CLEANUP LOG
+The tables in the tools/reference/ folder are extracts from ESA Gaia DR3
+(including the Gaia Catalogue of Nearby Stars), Hipparcos, the New
+Reduction (VizieR I/311), and SIMBAD; they were used to clean the star
+catalog and are read by the regression tests. They retain their source
+attributions (see THIRD_PARTY_NOTICES.txt, Section 4). The log
+tools/catalog_cleanup_log.csv documents every change made to
+data/local_stars_200ly.json.gz and is subject to the same attributions and
+license terms as that catalog file.
+
 MANUALS
-A Quick Reference Guide and/or User Manual is not yet included in this
+A Quick Reference Guide and/or full User Manual is not yet included in this
 release and may be provided separately in future releases. Any such future
 manuals and their original illustrations are licensed separately under
 Creative Commons Attribution-NonCommercial-NoDerivatives 4.0 International
@@ -54,10 +69,25 @@ Developed by Michael Hunnekuhl.
 The following AI assistant was used during the development of the code and
 documentation:
 - Build 2026_11_29 (v1.0.0): Google Antigravity (Gemini).
+- Build 2026_12_02 (v1.1.0, unpublished test version): Google Antigravity (Gemini).
+- Build 2026_12_02 (v1.2.0): audit and corrections with Claude Code
+  (Claude Opus 5.5).
 
 RELEASE HISTORY
-Build 2026_11_29 (v1.0.0) is the first published release of Local Space 3D
-Simulation.
+- Build 2026_11_29 (v1.0.0): First published release (150 ly catalog, 3D
+  flight & time evolution, exoplanets, SpaceMouse, MP4 recording).
+- Build 2026_12_02 (v1.1.0): Unpublished test version, not released.
+  Expanded & quality-filtered 200 ly catalog
+  (73,258 stars, 1,156 exoplanets), star-to-star close encounter finder
+  with 6D Monte Carlo uncertainties, stellar stream & DBSCAN analyzer,
+  interactive 2D astrophysics diagrams (HRD/CMD with dynamic axes, U-V,
+  Toomre, AVR, Z-height profile) with PNG export, 6D wide-binary finder,
+  single & interacting-binary NS/BH progenitor filters, Gaia/NASA download
+  logging & UTC exoplanet backups, and technical documentation.
+- Build 2026_12_02 (v1.2.0): Corrected Galactic potential, revised catalog
+  (GCNS membership; 73,190 objects including the Sun, 1,157 exoplanets),
+  corrected classification, complete encounter search, Monte Carlo with
+  Gaia correlations, revised wide-binary search and Gaia download.
 
 Third-party software, libraries, and astronomical catalogs retain their own
 licenses and notices; see THIRD_PARTY_NOTICES.txt. 3Dconnexion, SpaceMouse,

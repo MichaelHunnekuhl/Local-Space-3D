@@ -1,5 +1,8 @@
-# Python dependencies for Local Space 3D Simulation
+# Python dependencies for Local Space 3D Simulation (v1.2.0)
 # Compatible with 64-bit CPython 3.10 or newer (Windows, Linux, macOS).
+# All astrophysical analysis engines in v1.2.0 (3D velocity-space DBSCAN,
+# 6D Monte Carlo encounter uncertainties, 2D diagrams, wide-binary finder)
+# run in pure NumPy and PySide6 with zero additional third-party packages.
 # Note: On Windows 64-bit, 3Dconnexion SpaceMouse support uses the bundled
 # hidapi.dll directly via Python ctypes (no C compiler or SDK required).
 

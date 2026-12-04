@@ -115,6 +115,7 @@ from PySide6.QtGui import (
     QFont,
     QImage,
     QKeyEvent,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPaintEvent,
@@ -125,6 +126,14 @@ from PySide6.QtGui import (
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
+from .analysis import (
+    BH_CANDIDATE_MIN_MASS,
+    COLOR_MODES,
+    NS_CANDIDATE_MIN_MASS,
+    PROGENITOR_MODES,
+    classify_remnant_candidates,
+    compute_color_mode_rgb,
+)
 from .astrometry import SPECTRAL_CLASSES, teff_to_rgb
 from .camera import SpaceCamera
 from .catalog import SPECTRAL_TO_IDX, LocalSpaceCatalog, StarRecord
@@ -499,6 +508,9 @@ def _build_background_milky_way(count: int = 3200, radius: float = 4000.0) -> np
     return verts
 
 
+MAX_EPOCH_YEAR: float = 5_000_000.0  # time range of the user interface
+
+
 class _HudLabelOverlay(QWidget):
     """Transparent raster overlay above QOpenGLWidget for crisp 2D labels, HUD, and spectral legend."""
 
@@ -564,6 +576,7 @@ class LocalSpaceGLWidget(QOpenGLWidget):
     stats_updated = Signal(float, float, str, int)  # fps, cam_dist_sun, focus_name, visible_count
     animation_state_changed = Signal(bool)
     camera_mode_changed = Signal(str)
+    highlight_changed = Signal()
 
     def __init__(
         self,
@@ -592,13 +605,18 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         self.selected_id: str = "sun"
 
         # Star visibility filters & rendering controls
+        self.star_color_mode: str = "spectral"  # "spectral", "speed", "population", "vertical_w", "stream"
         self.star_size_mode: str = "radius"  # "radius" or "luminosity"
         self.star_size_mult: float = 1.0
         self.star_glow_strength: float = 1.0
-        self.max_distance_ly: float = 150.0
+        self.max_distance_ly: float = 200.0
         self.max_app_mag: float = 19.0
         self.only_exoplanet_hosts: bool = False
         self.visible_spectral_classes: Set[str] = set(SPECTRAL_CLASSES)
+        # Core-collapse & binary-interaction progenitor filter (NS / BH candidates)
+        self.progenitor_filter_mode: str = "none"      # "none", "ns", "bh", "both"
+        self.progenitor_isolate: bool = False          # False = highlight & dim field, True = show alone
+        self.progenitor_include_binaries: bool = True  # Include interacting close binary channels
 
         # Overlays & visual toggles
         self.show_galactic_grid: bool = True
@@ -615,6 +633,26 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         self.show_hud: bool = True
         self.show_spectral_legend: bool = True
         self.show_class_symbols: bool = True
+
+        # Analysis highlights (Paket 1: Star-Star Encounters & Stellar Streams)
+        # (idx_a, idx_b, year_min, min_dist_ly, min_dist_err_ly, year_min_err_yr, errors_measured)
+        self.highlight_encounter: Optional[Tuple[int, int, float, float, float, float, bool]] = None
+        self.highlight_stream_colors: Dict[int, Tuple[float, float, float]] = {}
+        self.highlight_stream_dim_field: bool = True
+        self.highlight_stream_show_trails: bool = True
+        self.highlight_stream_show_vectors: bool = True
+        self._analysis_dirty: bool = True
+        self._enc_vbo: int = 0
+        self._enc_verts: int = 0
+        self._stream_trail_vbo: int = 0
+        self._stream_trail_verts: int = 0
+        self._stream_vec_vbo: int = 0
+        self._stream_vec_verts: int = 0
+        # Paket 3: 3D connecting lines for wide co-moving binaries & multiple systems
+        self.highlight_binary_pairs: List[Tuple[int, int, int]] = []  # (idx_a, idx_b, multiplicity)
+        self.highlight_binary_focus: Optional[Tuple[int, int, float, int]] = None  # (ia, ib, sep_ly, mult)
+        self._binary_vbo: int = 0
+        self._binary_verts: int = 0
 
         # Computed per-epoch positions & visible indices
         self.pos_gl = np.zeros((0, 3), dtype=np.float64)
@@ -729,7 +767,175 @@ class LocalSpaceGLWidget(QOpenGLWidget):
 
     def mark_trails_dirty(self) -> None:
         self._trails_dirty = True
+        self._analysis_dirty = True
         self.refresh()
+
+    def set_encounter_highlight(
+        self,
+        idx_a: int,
+        idx_b: int,
+        year_min: float,
+        min_dist_ly: float,
+        jump: bool = False,
+        min_dist_err_ly: float = 0.0,
+        year_min_err_yr: float = 0.0,
+        errors_measured: bool = False,
+    ) -> None:
+        """Highlight a close star-to-star encounter in 3D (optionally jumping to epoch & midpoint)."""
+        n = len(self.catalog.stars)
+        if not (0 <= idx_a < n and 0 <= idx_b < n):
+            return
+        self.highlight_encounter = (
+            int(idx_a),
+            int(idx_b),
+            float(year_min),
+            float(min_dist_ly),
+            float(min_dist_err_ly),
+            float(year_min_err_yr),
+            bool(errors_measured),
+        )
+        self._analysis_dirty = True
+
+        if jump:
+            self.set_playing(False)
+            self.current_year = float(year_min)
+            self._positions_dirty = True
+            self._update_star_positions_and_filter()
+            self.epoch_updated.emit(self.current_year)
+            # Focus smoothly on the 3D midpoint between Star A and Star B at closest approach
+            mid_gl = 0.5 * (self.pos_gl[idx_a] + self.pos_gl[idx_b])
+            self.selected_id = self.catalog.stars[idx_a].star_id
+            self.focus_id = self.selected_id
+            view_dist = max(3.5, min(35.0, float(min_dist_ly) * 10.0 + 3.2))
+            self.camera.animate_to(
+                focus_world=mid_gl,
+                distance=view_dist,
+                reset_pan=True,
+                smooth_focus_transfer=True,
+            )
+            self.star_selected.emit(self.selected_id)
+        else:
+            self._rebuild_visible_indices()
+        self.refresh()
+
+    def clear_encounter_highlight(self) -> None:
+        if self.highlight_encounter is not None:
+            self.highlight_encounter = None
+            self._analysis_dirty = True
+            self._rebuild_visible_indices()
+            self.refresh()
+
+    def set_star_color_mode(self, mode: str) -> None:
+        m = mode if mode in COLOR_MODES else "spectral"
+        if self.star_color_mode != m:
+            self.star_color_mode = m
+            self._vbo_dirty = True
+            self.refresh()
+
+    def set_progenitor_filter(
+        self,
+        mode: str,
+        isolate: bool = False,
+        include_binaries: Optional[bool] = None,
+    ) -> None:
+        """Highlight or isolate Neutron Star / Black Hole progenitor candidates (single + binary)."""
+        m = mode if mode in PROGENITOR_MODES else "none"
+        iso = bool(isolate)
+        inc_bin = self.progenitor_include_binaries if include_binaries is None else bool(include_binaries)
+        if (
+            self.progenitor_filter_mode != m
+            or self.progenitor_isolate != iso
+            or self.progenitor_include_binaries != inc_bin
+        ):
+            self.progenitor_filter_mode = m
+            self.progenitor_isolate = iso
+            self.progenitor_include_binaries = inc_bin
+            self._rebuild_visible_indices()
+            self._vbo_dirty = True
+            self.refresh()
+
+    def set_stream_highlight(
+        self,
+        color_map: Dict[int, Tuple[float, float, float]],
+        *,
+        dim_field: bool = True,
+        show_trails: bool = True,
+        show_vectors: bool = True,
+    ) -> None:
+        """Highlight one or more co-moving stellar streams in 3D with synchronized trails & vectors."""
+        self.highlight_stream_colors = dict(color_map)
+        self.highlight_stream_dim_field = bool(dim_field)
+        self.highlight_stream_show_trails = bool(show_trails)
+        self.highlight_stream_show_vectors = bool(show_vectors)
+        self._analysis_dirty = True
+        self._rebuild_visible_indices()
+        self._vbo_dirty = True
+        self.highlight_changed.emit()
+        self.refresh()
+
+    def clear_stream_highlight(self) -> None:
+        if self.highlight_stream_colors:
+            self.highlight_stream_colors = {}
+            self._analysis_dirty = True
+            self._rebuild_visible_indices()
+            self._vbo_dirty = True
+            self.highlight_changed.emit()
+            self.refresh()
+
+    def set_binary_links(
+        self,
+        pairs: List[Tuple[int, int, int]],
+        *,
+        dim_field: bool = False,
+        focus_pair: Optional[Tuple[int, int, float, int]] = None,
+        fly_to_focus: bool = False,
+    ) -> None:
+        """Render 3D connecting lines between wide co-moving binary & multiple systems."""
+        self.highlight_binary_pairs = list(pairs)
+        self.highlight_binary_focus = focus_pair
+        if dim_field and pairs:
+            cmap: Dict[int, Tuple[float, float, float]] = {}
+            for ia, ib, mult in pairs:
+                col = (1.00, 0.80, 0.25) if mult >= 3 else (0.30, 0.92, 1.00)
+                cmap[int(ia)] = col
+                cmap[int(ib)] = col
+            self.highlight_stream_colors = cmap
+            self.highlight_stream_dim_field = True
+            self.highlight_stream_show_trails = False
+            self.highlight_stream_show_vectors = False
+            self.highlight_changed.emit()
+        elif not dim_field and not self.highlight_stream_show_trails and not self.highlight_stream_show_vectors and self.highlight_stream_colors:
+            self.highlight_stream_colors = {}
+            self.highlight_changed.emit()
+
+        self._analysis_dirty = True
+        self._rebuild_visible_indices()
+        self._vbo_dirty = True
+
+        if fly_to_focus and focus_pair is not None and self.pos_gl.shape[0] == len(self.catalog.stars):
+            ia, ib, sep_ly, _mult = focus_pair
+            if 0 <= ia < len(self.catalog.stars) and 0 <= ib < len(self.catalog.stars):
+                mid_gl = 0.5 * (self.pos_gl[ia] + self.pos_gl[ib])
+                self.selected_id = self.catalog.stars[ia].star_id
+                self.focus_id = self.selected_id
+                view_dist = max(2.0, min(28.0, float(sep_ly) * 6.5 + 1.8))
+                self.camera.animate_to(
+                    focus_world=mid_gl,
+                    distance=view_dist,
+                    reset_pan=True,
+                    smooth_focus_transfer=True,
+                )
+                self.star_selected.emit(self.selected_id)
+        self.refresh()
+
+    def clear_binary_links(self) -> None:
+        if self.highlight_binary_pairs or self.highlight_binary_focus is not None:
+            self.highlight_binary_pairs = []
+            self.highlight_binary_focus = None
+            self._analysis_dirty = True
+            self._rebuild_visible_indices()
+            self._vbo_dirty = True
+            self.refresh()
 
     def apply_visual_settings(self, settings: VisualSettings) -> None:
         self.visual_settings = settings.copy()
@@ -737,7 +943,7 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         self.refresh()
 
     def set_epoch(self, year: float) -> None:
-        self.current_year = float(year)
+        self.current_year = max(-MAX_EPOCH_YEAR, min(MAX_EPOCH_YEAR, float(year)))
         self._positions_dirty = True
         self._vbo_dirty = True
         self._update_star_positions_and_filter()
@@ -854,7 +1060,10 @@ class LocalSpaceGLWidget(QOpenGLWidget):
 
     def set_camera_preset(self, preset: str) -> None:
         sun_pos = np.zeros(3, dtype=np.float64)
-        if preset == "overview150":
+        if preset == "overview200":
+            self.focus_id = "sun"
+            self.camera.animate_to(focus_world=sun_pos, distance=285.0, yaw_deg=-35.0, pitch_deg=24.0, reset_pan=True)
+        elif preset == "overview150":
             self.focus_id = "sun"
             self.camera.animate_to(focus_world=sun_pos, distance=215.0, yaw_deg=-35.0, pitch_deg=24.0, reset_pan=True)
         elif preset == "overview":
@@ -937,16 +1146,51 @@ class LocalSpaceGLWidget(QOpenGLWidget):
                 allowed_idx[i] = True
         mask &= allowed_idx[np.clip(self.catalog.spectral_idx, 0, len(SPECTRAL_CLASSES) - 1)]
 
-        # Always keep Sun, focused star & selected star visible so the user never loses context
+        # Always keep Sun, focused star, selected star, and highlighted encounter stars visible
         if "sun" in self.catalog.star_index_map:
             mask[self.catalog.star_index_map["sun"]] = True
         if self.focus_id in self.catalog.star_index_map:
             mask[self.catalog.star_index_map[self.focus_id]] = True
         if self.selected_id in self.catalog.star_index_map:
             mask[self.catalog.star_index_map[self.selected_id]] = True
+        if self.highlight_encounter is not None:
+            ea, eb = self.highlight_encounter[0], self.highlight_encounter[1]
+            if 0 <= ea < n:
+                mask[ea] = True
+            if 0 <= eb < n:
+                mask[eb] = True
+        if self.highlight_stream_colors:
+            st_idx = np.fromiter(
+                (i for i in self.highlight_stream_colors.keys() if 0 <= i < n),
+                dtype=np.int32,
+            )
+            if st_idx.size > 0:
+                mask[st_idx] = True
+        if self.highlight_binary_pairs:
+            for ia, ib, _m in self.highlight_binary_pairs:
+                if 0 <= ia < n:
+                    mask[ia] = True
+                if 0 <= ib < n:
+                    mask[ib] = True
+
+        # Core-collapse & binary-interaction progenitor filter (NS / BH candidates)
+        if self.progenitor_filter_mode != "none":
+            rem_sum = classify_remnant_candidates(
+                self.catalog, include_binaries=self.progenitor_include_binaries
+            )
+            cand = np.zeros(n, dtype=bool)
+            if self.progenitor_filter_mode in ("ns", "both") and rem_sum.ns_indices.size > 0:
+                cand[rem_sum.ns_indices] = True
+            if self.progenitor_filter_mode in ("bh", "both") and rem_sum.bh_indices.size > 0:
+                cand[rem_sum.bh_indices] = True
+            if self.progenitor_isolate:
+                mask = cand & (dists <= (self.max_distance_ly + 0.01))
+            else:
+                mask |= cand & (dists <= (self.max_distance_ly + 0.01))
 
         self.visible_indices = np.flatnonzero(mask).astype(np.int32)
         self._vbo_dirty = True
+        self._analysis_dirty = True
 
     def _on_tick(self) -> None:
         now = time.perf_counter()
@@ -978,6 +1222,9 @@ class LocalSpaceGLWidget(QOpenGLWidget):
                     else:
                         new_yr = self.range_start_year
                         self.set_playing(False)
+            if abs(new_yr) > MAX_EPOCH_YEAR:
+                new_yr = math.copysign(MAX_EPOCH_YEAR, new_yr)
+                self.set_playing(False)
             self.current_year = new_yr
             self._positions_dirty = True
 
@@ -1104,12 +1351,17 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         self._dyn_vbo = int(glGenBuffers(1))
         self._trail_vbo = int(glGenBuffers(1))
         self._sel_trail_vbo = int(glGenBuffers(1))
+        self._enc_vbo = int(glGenBuffers(1))
+        self._stream_trail_vbo = int(glGenBuffers(1))
+        self._stream_vec_vbo = int(glGenBuffers(1))
+        self._binary_vbo = int(glGenBuffers(1))
 
         glBindBuffer(GL_ARRAY_BUFFER, 0)
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0)
 
         self._vbo_dirty = True
         self._trails_dirty = True
+        self._analysis_dirty = True
         self._gl_ready = True
 
     def resizeGL(self, w: int, h: int) -> None:
@@ -1143,15 +1395,102 @@ class LocalSpaceGLWidget(QOpenGLWidget):
             self._star_ibo_capacity = cap
 
         pos = self.pos_gl[idx].astype(np.float32)
-        col = self.catalog.colors_rgb[idx]
+        if self.star_color_mode == "spectral":
+            col = self.catalog.colors_rgb[idx].copy()
+            r_scale = None
+        else:
+            all_col, all_rscale = compute_color_mode_rgb(
+                self.catalog,
+                self.star_color_mode,
+                active_stream_colors=self.highlight_stream_colors or None,
+            )
+            col = all_col[idx].copy()
+            r_scale = all_rscale[idx]
         rad = (
             self.catalog.vis_radius_physical[idx]
             if self.star_size_mode == "radius"
             else self.catalog.vis_radius_luminosity[idx]
-        )
+        ).copy()
+        if r_scale is not None:
+            rad *= r_scale
         abs_m = self.catalog.abs_mags[idx]
         sp_i = self.catalog.spectral_idx[idx]
         r_sol = self.catalog.radii_solar[idx]
+
+        # Highlight stellar stream members in vivid accent colors (and optionally dim field stars)
+        if self.highlight_stream_colors and self.star_color_mode != "stream":
+            st_map = self.highlight_stream_colors
+            sun_i = self.catalog.star_index_map.get("sun", -1)
+            in_stream = np.zeros(n, dtype=bool)
+            for loc_k, glob_i in enumerate(idx):
+                gi = int(glob_i)
+                acc = st_map.get(gi)
+                if acc is not None:
+                    in_stream[loc_k] = True
+                    col[loc_k, 0] = min(1.0, acc[0] * 0.82 + col[loc_k, 0] * 0.18)
+                    col[loc_k, 1] = min(1.0, acc[1] * 0.82 + col[loc_k, 1] * 0.18)
+                    col[loc_k, 2] = min(1.0, acc[2] * 0.82 + col[loc_k, 2] * 0.18)
+                    rad[loc_k] = max(rad[loc_k] * 1.48, 0.24)
+            if self.highlight_stream_dim_field:
+                field_m = ~in_stream
+                if sun_i >= 0:
+                    field_m &= (idx != sun_i)
+                col[field_m] *= 0.24
+                rad[field_m] *= 0.68
+
+        # Highlight Neutron Star & Black Hole progenitor candidates (single-star & interacting binaries)
+        if self.progenitor_filter_mode != "none":
+            rem_sum = classify_remnant_candidates(
+                self.catalog, include_binaries=self.progenitor_include_binaries
+            )
+            n_cat = len(self.catalog.stars)
+            is_s_ns_all = np.zeros(n_cat, dtype=bool)
+            is_b_ns_all = np.zeros(n_cat, dtype=bool)
+            is_s_bh_all = np.zeros(n_cat, dtype=bool)
+            is_b_bh_all = np.zeros(n_cat, dtype=bool)
+            if rem_sum.single_ns_indices.size > 0:
+                is_s_ns_all[rem_sum.single_ns_indices] = True
+            if rem_sum.binary_ns_indices.size > 0:
+                is_b_ns_all[rem_sum.binary_ns_indices] = True
+            if rem_sum.single_bh_indices.size > 0:
+                is_s_bh_all[rem_sum.single_bh_indices] = True
+            if rem_sum.binary_bh_indices.size > 0:
+                is_b_bh_all[rem_sum.binary_bh_indices] = True
+
+            s_ns_m = is_s_ns_all[idx]
+            b_ns_m = is_b_ns_all[idx]
+            s_bh_m = is_s_bh_all[idx]
+            b_bh_m = is_b_bh_all[idx]
+            if self.progenitor_filter_mode == "ns":
+                match = s_ns_m | b_ns_m
+                s_bh_m = np.zeros(n, dtype=bool)
+                b_bh_m = np.zeros(n, dtype=bool)
+            elif self.progenitor_filter_mode == "bh":
+                match = s_bh_m | b_bh_m
+                s_ns_m = np.zeros(n, dtype=bool)
+                b_ns_m = np.zeros(n, dtype=bool)
+            else:
+                match = s_ns_m | b_ns_m | s_bh_m | b_bh_m
+
+            if np.any(s_ns_m):
+                col[s_ns_m] = (0.74, 0.44, 1.00)  # vivid neon violet (single-star NS)
+                rad[s_ns_m] = np.maximum(rad[s_ns_m] * 1.65, 0.40)
+            if np.any(b_ns_m):
+                col[b_ns_m] = (0.36, 0.86, 1.00)  # vivid electric cyan (binary-interaction NS)
+                rad[b_ns_m] = np.maximum(rad[b_ns_m] * 1.85, 0.48)
+            if np.any(s_bh_m):
+                col[s_bh_m] = (1.00, 0.18, 0.40)  # fiery crimson-magenta (single-star BH)
+                rad[s_bh_m] = np.maximum(rad[s_bh_m] * 1.90, 0.48)
+            if np.any(b_bh_m):
+                col[b_bh_m] = (1.00, 0.50, 0.24)  # bright amber-crimson (binary-interaction BH)
+                rad[b_bh_m] = np.maximum(rad[b_bh_m] * 1.95, 0.52)
+            if not self.progenitor_isolate:
+                sun_i = self.catalog.star_index_map.get("sun", -1)
+                dim_m = ~match
+                if sun_i >= 0:
+                    dim_m &= (idx != sun_i)
+                col[dim_m] *= 0.20
+                rad[dim_m] *= 0.66
 
         # Encode style (0=normal, 1=bright O/B/A/F, 2=Red Giant RG, 3=White Dwarf D, 4=Neutron Star NS) + brightness frac
         bright = np.clip((14.0 - abs_m) / 16.0, 0.08, 0.94).astype(np.float32)
@@ -1300,12 +1639,15 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         if self.show_height_stems:
             self._draw_height_stems(vp)
 
-        # 4. 3D motion trails & velocity vectors
+        # 4. 3D motion trails, velocity vectors & analysis highlights (Encounters / Streams)
         if self.show_trails:
             self._upload_trails_if_dirty()
             self._draw_trails(vp)
         if self.show_velocity_vectors:
             self._draw_velocity_vectors(vp)
+        if self.highlight_encounter is not None or self.highlight_stream_colors:
+            self._upload_analysis_overlays_if_dirty()
+            self._draw_analysis_overlays(vp)
 
         # 5. All local 3D stars (batched perspective billboards with spectral color & physical size)
         self._upload_star_billboards_if_dirty()
@@ -1445,7 +1787,9 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         vs = self.visual_settings
         sc = vs.shell_color_rgb
         max_r = max(25.0, float(self.max_distance_ly))
-        if max_r >= 135.0:
+        if max_r >= 185.0:
+            shell_radii = [50.0, 100.0, 150.0, max_r]
+        elif max_r >= 135.0:
             shell_radii = [50.0, 100.0, max_r]
         elif max_r >= 80.0:
             shell_radii = [round(max_r * 0.5), max_r]
@@ -1599,6 +1943,207 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         glDisableVertexAttribArray(1)
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, ctypes.c_void_p(0))
         glDrawArrays(GL_LINES, 0, len(lines))
+        glDisableVertexAttribArray(0)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        glDepthMask(GL_TRUE)
+        glDisable(GL_BLEND)
+
+    def _upload_analysis_overlays_if_dirty(self) -> None:
+        if not self._analysis_dirty:
+            return
+        self._analysis_dirty = False
+        self._enc_verts = 0
+        self._stream_trail_verts = 0
+        self._stream_vec_verts = 0
+        self._binary_verts = 0
+
+        n_stars = len(self.catalog.stars)
+        if n_stars == 0 or self.pos_gl.shape[0] != n_stars:
+            return
+
+        # 1. Highlighted Star-to-Star Encounter trajectories + closest-approach bridge
+        if self.highlight_encounter is not None:
+            idx_a, idx_b, yr_min, _d_min = self.highlight_encounter[:4]
+            if 0 <= idx_a < n_stars and 0 <= idx_b < n_stars:
+                steps = 44
+                span_yr = max(15000.0, self.trail_half_span_yr)
+                tr = self.catalog.compute_star_trail_gl(
+                    np.array([idx_a, idx_b], dtype=np.int32),
+                    yr_min,
+                    span_yr,
+                    steps=steps,
+                    mode=self.kinematics_mode,
+                )
+                # Pack segments: Star A (gold), Star B (magenta-cyan), plus bright bridge at yr_min (center step)
+                t_frac = np.linspace(0.0, 1.0, steps, dtype=np.float32)
+                alpha_arr = 0.22 + 0.78 * t_frac
+                cols_ab = [(1.0, 0.82, 0.22), (0.98, 0.38, 0.90)]
+                seg_chunks = []
+                for pair_k, col_c in enumerate(cols_ab):
+                    pts = tr[pair_k]
+                    seg = np.empty((steps - 1, 2, 7), dtype=np.float32)
+                    seg[:, 0, 0:3] = pts[:-1]
+                    seg[:, 1, 0:3] = pts[1:]
+                    seg[:, :, 3] = col_c[0]
+                    seg[:, :, 4] = col_c[1]
+                    seg[:, :, 5] = col_c[2]
+                    seg[:, 0, 6] = alpha_arr[:-1]
+                    seg[:, 1, 6] = alpha_arr[1:]
+                    seg_chunks.append(seg.reshape(-1, 7))
+                # Closest-approach bridge between A(yr_min) and B(yr_min)
+                mid_k = steps // 2
+                bridge = np.array(
+                    [
+                        [tr[0, mid_k, 0], tr[0, mid_k, 1], tr[0, mid_k, 2], 0.30, 1.0, 0.85, 1.0],
+                        [tr[1, mid_k, 0], tr[1, mid_k, 1], tr[1, mid_k, 2], 0.30, 1.0, 0.85, 1.0],
+                    ],
+                    dtype=np.float32,
+                )
+                seg_chunks.append(bridge)
+                flat_enc = np.concatenate(seg_chunks, axis=0)
+                glBindBuffer(GL_ARRAY_BUFFER, self._enc_vbo)
+                glBufferData(GL_ARRAY_BUFFER, flat_enc.nbytes, flat_enc, GL_DYNAMIC_DRAW)
+                self._enc_verts = len(flat_enc)
+
+        # 2. Highlighted Stellar Stream synchronized trails & velocity vectors
+        if self.highlight_stream_colors:
+            st_map = self.highlight_stream_colors
+            st_all = np.fromiter(
+                (i for i in st_map.keys() if 0 <= i < n_stars),
+                dtype=np.int32,
+            )
+            if st_all.size > 0:
+                # Prioritize brightest/nearest members when capping lines for silky 60 FPS
+                if st_all.size > 450:
+                    order_b = np.argsort(self.catalog.app_mags[st_all])
+                    st_vec_idx = st_all[order_b[:450]]
+                    st_trl_idx = st_all[order_b[:150]]
+                else:
+                    st_vec_idx = st_all
+                    st_trl_idx = st_all[:150] if st_all.size <= 150 else st_all[np.argsort(self.catalog.app_mags[st_all])[:150]]
+
+                if self.highlight_stream_show_trails and st_trl_idx.size > 0:
+                    steps = 18
+                    trails = self.catalog.compute_star_trail_gl(
+                        st_trl_idx,
+                        self.current_year,
+                        self.trail_half_span_yr,
+                        steps=steps,
+                        mode=self.kinematics_mode,
+                    )
+                    m = trails.shape[0]
+                    t_frac = np.linspace(0.0, 1.0, steps, dtype=np.float32)
+                    alpha_arr = 0.14 + 0.68 * t_frac
+                    c_arr = np.array([st_map[int(i)] for i in st_trl_idx], dtype=np.float32)
+                    seg = np.empty((m, steps - 1, 2, 7), dtype=np.float32)
+                    seg[:, :, 0, 0:3] = trails[:, :-1, :]
+                    seg[:, :, 1, 0:3] = trails[:, 1:, :]
+                    seg[:, :, 0, 3:6] = c_arr[:, None, :]
+                    seg[:, :, 1, 3:6] = c_arr[:, None, :]
+                    seg[:, :, 0, 6] = alpha_arr[:-1][None, :]
+                    seg[:, :, 1, 6] = alpha_arr[1:][None, :]
+                    flat_tr = seg.reshape(-1, 7)
+                    glBindBuffer(GL_ARRAY_BUFFER, self._stream_trail_vbo)
+                    glBufferData(GL_ARRAY_BUFFER, flat_tr.nbytes, flat_tr, GL_DYNAMIC_DRAW)
+                    self._stream_trail_verts = len(flat_tr)
+
+                if self.highlight_stream_show_vectors and st_vec_idx.size > 0:
+                    pos = self.pos_gl[st_vec_idx]
+                    v_gal = self.catalog.vel_gal[st_vec_idx]
+                    v_gl = np.empty_like(v_gal)
+                    v_gl[:, 0] = v_gal[:, 0]
+                    v_gl[:, 1] = v_gal[:, 2]
+                    v_gl[:, 2] = -v_gal[:, 1]
+                    end = pos + v_gl * 0.11
+                    c_arr = np.array([st_map[int(i)] for i in st_vec_idx], dtype=np.float32)
+                    v_seg = np.empty((len(st_vec_idx), 2, 7), dtype=np.float32)
+                    v_seg[:, 0, 0:3] = pos.astype(np.float32)
+                    v_seg[:, 1, 0:3] = end.astype(np.float32)
+                    v_seg[:, 0, 3:6] = c_arr
+                    v_seg[:, 1, 3:6] = c_arr
+                    v_seg[:, 0, 6] = 0.85
+                    v_seg[:, 1, 6] = 0.35
+                    flat_v = v_seg.reshape(-1, 7)
+                    glBindBuffer(GL_ARRAY_BUFFER, self._stream_vec_vbo)
+                    glBufferData(GL_ARRAY_BUFFER, flat_v.nbytes, flat_v, GL_DYNAMIC_DRAW)
+                    self._stream_vec_verts = len(flat_v)
+
+        # 3. Wide co-moving binary & multiple-system 3D connecting lines (Paket 3)
+        if self.highlight_binary_pairs:
+            valid_pairs = [
+                (ia, ib, mult)
+                for ia, ib, mult in self.highlight_binary_pairs
+                if 0 <= ia < n_stars and 0 <= ib < n_stars
+            ]
+            if valid_pairs:
+                b_seg = np.empty((len(valid_pairs), 2, 7), dtype=np.float32)
+                foc = self.highlight_binary_focus
+                for k, (ia, ib, mult) in enumerate(valid_pairs):
+                    b_seg[k, 0, 0:3] = self.pos_gl[ia].astype(np.float32)
+                    b_seg[k, 1, 0:3] = self.pos_gl[ib].astype(np.float32)
+                    is_foc = foc is not None and ((foc[0] == ia and foc[1] == ib) or (foc[0] == ib and foc[1] == ia))
+                    if is_foc:
+                        col = (1.00, 0.94, 0.42, 0.98)
+                    elif mult >= 3:
+                        col = (1.00, 0.72, 0.20, 0.84)  # warm gold for triple/quadruple+ systems
+                    else:
+                        col = (0.28, 0.90, 1.00, 0.72)  # crisp turquoise-cyan for wide binaries
+                    b_seg[k, 0, 3:7] = col
+                    b_seg[k, 1, 3:7] = col
+                flat_b = b_seg.reshape(-1, 7)
+                glBindBuffer(GL_ARRAY_BUFFER, self._binary_vbo)
+                glBufferData(GL_ARRAY_BUFFER, flat_b.nbytes, flat_b, GL_DYNAMIC_DRAW)
+                self._binary_verts = len(flat_b)
+
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+
+    def _draw_analysis_overlays(self, vp: np.ndarray) -> None:
+        if (
+            self._enc_verts == 0
+            and self._stream_trail_verts == 0
+            and self._stream_vec_verts == 0
+            and self._binary_verts == 0
+        ):
+            return
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(GL_FALSE)
+        glUseProgram(self._simple_prog)
+        glUniformMatrix4fv(self._u_simple["u_mvp"], 1, GL_TRUE, vp)
+        glUniform1i(self._u_simple["u_use_vertex_color"], 1)
+        glUniform4f(self._u_simple["u_solid_color"], 1.0, 1.0, 1.0, 1.0)
+        glEnableVertexAttribArray(0)
+        glEnableVertexAttribArray(1)
+
+        if self._stream_trail_verts > 0:
+            glLineWidth(1.5)
+            glBindBuffer(GL_ARRAY_BUFFER, self._stream_trail_vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(0))
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(12))
+            glDrawArrays(GL_LINES, 0, self._stream_trail_verts)
+
+        if self._stream_vec_verts > 0:
+            glLineWidth(1.8)
+            glBindBuffer(GL_ARRAY_BUFFER, self._stream_vec_vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(0))
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(12))
+            glDrawArrays(GL_LINES, 0, self._stream_vec_verts)
+
+        if self._binary_verts > 0:
+            glLineWidth(1.9)
+            glBindBuffer(GL_ARRAY_BUFFER, self._binary_vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(0))
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(12))
+            glDrawArrays(GL_LINES, 0, self._binary_verts)
+
+        if self._enc_verts > 0:
+            glLineWidth(2.6)
+            glBindBuffer(GL_ARRAY_BUFFER, self._enc_vbo)
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(0))
+            glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 28, ctypes.c_void_p(12))
+            glDrawArrays(GL_LINES, 0, self._enc_verts)
+
+        glDisableVertexAttribArray(1)
         glDisableVertexAttribArray(0)
         glBindBuffer(GL_ARRAY_BUFFER, 0)
         glDepthMask(GL_TRUE)
@@ -1995,10 +2540,80 @@ class LocalSpaceGLWidget(QOpenGLWidget):
     def _paint_overlay_2d(self, painter: QPainter, w: int, h: int) -> None:
         if self.show_labels:
             self._draw_labels_2d(painter, w, h)
+        if self.progenitor_filter_mode != "none":
+            self._draw_progenitor_markers_2d(painter, w, h)
         if self.show_hud:
             self._draw_hud_2d(painter, w, h)
         if self.show_spectral_legend:
             self._draw_spectral_legend_2d(painter, w, h)
+
+    def _draw_progenitor_markers_2d(self, painter: QPainter, w: int, h: int) -> None:
+        """Draw crisp 2D reticles (double ring for binary channels) and tags for NS/BH candidates."""
+        if self._last_vp is None or self.progenitor_filter_mode == "none":
+            return
+        rem_sum = classify_remnant_candidates(
+            self.catalog, include_binaries=self.progenitor_include_binaries
+        )
+        cand_list: List[int] = []
+        if self.progenitor_filter_mode in ("ns", "both"):
+            cand_list.extend(int(i) for i in rem_sum.ns_indices)
+        if self.progenitor_filter_mode in ("bh", "both"):
+            cand_list.extend(int(i) for i in rem_sum.bh_indices)
+        if not cand_list:
+            return
+
+        # Restrict to candidates within current display radius
+        max_r = float(self.max_distance_ly) + 0.01
+        in_range = [i for i in cand_list if float(np.linalg.norm(self.pos_gl[i])) <= max_r]
+        if not in_range:
+            return
+        pts = self.pos_gl[np.array(in_range, dtype=np.int32)]
+        sx, sy, _, valid = self.camera.project_points_batch(pts, self._last_vp, w, h)
+        lang = get_language()
+        bin_word = "Binär" if lang == "de" else "Binary"
+        bh_tag = "SL" if lang == "de" else "BH"
+        painter.setFont(self._font_label_sm)
+
+        for k, s_idx in enumerate(in_range):
+            if not valid[k]:
+                continue
+            x, y = float(sx[k]), float(sy[k])
+            if x < -12 or x > w + 12 or y < -12 or y > h + 12:
+                continue
+            rec = rem_sum.records_by_idx.get(s_idx)
+            if rec is None:
+                continue
+            star = self.catalog.stars[s_idx]
+            if rec.remnant_type == "bh":
+                col = QColor(255, 138, 72) if rec.is_binary else QColor(255, 76, 128)
+                type_lbl = bh_tag
+            else:
+                col = QColor(96, 224, 255) if rec.is_binary else QColor(196, 132, 255)
+                type_lbl = "NS"
+
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if rec.is_binary:
+                # Concentric double ring marks an interacting binary system
+                painter.setPen(QPen(col, 1.5))
+                painter.drawEllipse(QPointF(x, y), 9.0, 9.0)
+                pen_in = QPen(col, 1.0, Qt.PenStyle.DashLine)
+                painter.setPen(pen_in)
+                painter.drawEllipse(QPointF(x, y), 14.5, 14.5)
+            else:
+                painter.setPen(QPen(col, 1.6))
+                painter.drawEllipse(QPointF(x, y), 10.5, 10.5)
+
+            if rec.channel == "binary_aic":
+                ch_tag = f"{type_lbl} · {bin_word} AIC"
+            elif rec.channel == "binary_dwd_merger":
+                ch_tag = f"{type_lbl} · DWD {fmt_float(rec.total_mass_solar, 2)} M☉"
+            elif rec.is_binary:
+                ch_tag = f"{type_lbl} · {bin_word} {fmt_float(rec.total_mass_solar, 1)} M☉"
+            else:
+                ch_tag = f"{type_lbl} · {fmt_float(rec.primary_mass_solar, 1)} M☉"
+
+            tag = f"{star.display_name(lang)}  [{ch_tag}]"
+            self._draw_label_shadow(painter, x + 17.0, y + 4.0, tag, col)
 
     def _draw_label_shadow(self, painter: QPainter, x: float, y: float, text: str, col: QColor) -> None:
         painter.setPen(QColor(0, 0, 0, 210))
@@ -2034,6 +2649,71 @@ class LocalSpaceGLWidget(QOpenGLWidget):
                 if valid[k] and 10 < sx[k] < w - 120 and 18 < sy[k] < h - 18:
                     self._draw_label_shadow(painter, float(sx[k]) + 4, float(sy[k]) - 3, txt, col)
 
+        # 1b. Highlighted Star-to-Star Encounter midpoint & star labels
+        enc_labeled: set[int] = set()
+        if self.highlight_encounter is not None and self.pos_gl.shape[0] == len(self.catalog.stars):
+            ea, eb, yr_min, d_min, d_err, t_err, err_meas = self.highlight_encounter
+            if 0 <= ea < self.pos_gl.shape[0] and 0 <= eb < self.pos_gl.shape[0]:
+                enc_labeled.add(int(ea))
+                enc_labeled.add(int(eb))
+                # Project current positions of A, B and midpoint
+                pa = self.pos_gl[ea]
+                pb = self.pos_gl[eb]
+                pmid = 0.5 * (pa + pb)
+                pts_e = np.stack([pa, pb, pmid], axis=0)
+                ex, ey, _, ev = self.camera.project_points_batch(pts_e, self._last_vp, w, h)
+                painter.setFont(self._font_label_lg)
+                unit_ly = "Lj" if lang == "de" else "ly"
+                pm_sym = "±" if err_meas else "~±"
+                if ev[2]:
+                    d_err_s = f" {pm_sym}{fmt_float(d_err, 3)}" if d_err > 1e-4 else ""
+                    t_err_s = f" {pm_sym}{fmt_int(int(round(t_err)))}" if t_err >= 1.0 else ""
+                    tag = f"⚡ d_min = {fmt_float(d_min, 3)}{d_err_s} {unit_ly} ({fmt_year(yr_min)}{t_err_s})"
+                    self._draw_label_shadow(painter, float(ex[2]) + 14, float(ey[2]) - 24, tag, QColor(90, 255, 215))
+                if ev[0]:
+                    self._draw_label_shadow(painter, float(ex[0]) + 14, float(ey[0]) - 5, f"★ A: {self.catalog.stars[ea].display_name(lang)}", QColor(255, 220, 90))
+                    occupied.append((float(ex[0]), float(ey[0])))
+                if ev[1]:
+                    self._draw_label_shadow(painter, float(ex[1]) + 14, float(ey[1]) + 15, f"★ B: {self.catalog.stars[eb].display_name(lang)}", QColor(255, 130, 235))
+                    occupied.append((float(ex[1]), float(ey[1])))
+
+        # 1c. Highlighted Wide Binary / Multiple System focus label
+        if self.highlight_binary_focus is not None and self.pos_gl.shape[0] == len(self.catalog.stars):
+            ba, bb, sep_ly, mult = self.highlight_binary_focus
+            if 0 <= ba < self.pos_gl.shape[0] and 0 <= bb < self.pos_gl.shape[0]:
+                enc_labeled.add(int(ba))
+                enc_labeled.add(int(bb))
+                pa = self.pos_gl[ba]
+                pb = self.pos_gl[bb]
+                pmid = 0.5 * (pa + pb)
+                pts_b = np.stack([pa, pb, pmid], axis=0)
+                bx, by, _, bv = self.camera.project_points_batch(pts_b, self._last_vp, w, h)
+                painter.setFont(self._font_label_lg)
+                unit_ly = "Lj" if lang == "de" else "ly"
+                unit_au = "AE" if lang == "de" else "AU"
+                sep_au = sep_ly * 63241.077
+                sep_txt = f"{fmt_int(int(round(sep_au)))} {unit_au}" if sep_ly < 0.05 else f"{fmt_float(sep_ly, 3)} {unit_ly}"
+                badge_col = QColor(255, 214, 96) if mult >= 3 else QColor(102, 240, 255)
+                if bv[2]:
+                    tag = f"⛓ {mult}×  Δ = {sep_txt}"
+                    self._draw_label_shadow(painter, float(bx[2]) + 12, float(by[2]) - 22, tag, badge_col)
+                if bv[0]:
+                    self._draw_label_shadow(painter, float(bx[0]) + 12, float(by[0]) - 4, f"A: {self.catalog.stars[ba].display_name(lang)}", QColor(235, 248, 255))
+                    occupied.append((float(bx[0]), float(by[0])))
+                if bv[1]:
+                    self._draw_label_shadow(painter, float(bx[1]) + 12, float(by[1]) + 14, f"B: {self.catalog.stars[bb].display_name(lang)}", QColor(168, 232, 255))
+                    occupied.append((float(bx[1]), float(by[1])))
+
+        # Avoid duplicating labels for active progenitor candidates (drawn with dedicated reticles & tags)
+        if self.progenitor_filter_mode != "none":
+            rem_sum = classify_remnant_candidates(
+                self.catalog, include_binaries=self.progenitor_include_binaries
+            )
+            if self.progenitor_filter_mode in ("ns", "both"):
+                enc_labeled.update(int(i) for i in rem_sum.ns_indices)
+            if self.progenitor_filter_mode in ("bh", "both"):
+                enc_labeled.update(int(i) for i in rem_sum.bh_indices)
+
         # 2. Star labels: prioritized (Sun, Selected, Famous, Exoplanet hosts, Brightest, Closest to camera)
         vis = self.visible_indices
         if vis.size == 0 or self.pos_gl.shape[0] == 0:
@@ -2060,7 +2740,7 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         sx, sy, _, valid = self.camera.project_points_batch(self.pos_gl[cand_idx], self._last_vp, w, h)
         drawn = 0
         for pos_k, s_idx in enumerate(cand_idx):
-            if not valid[pos_k]:
+            if not valid[pos_k] or int(s_idx) in enc_labeled:
                 continue
             x, y = float(sx[pos_k]), float(sy[pos_k])
             if x < 8 or x > w - 60 or y < 16 or y > h - 22:
@@ -2184,7 +2864,55 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         painter.setPen(QColor(110, 235, 165, 215) if sm_connected else QColor(165, 180, 200, 180))
         painter.drawText(14, h - 14, sm_txt)
 
+        # Top-left status badge when Neutron Star / Black Hole progenitor filter is active
+        if self.progenitor_filter_mode != "none":
+            rem_sum = classify_remnant_candidates(
+                self.catalog, include_binaries=self.progenitor_include_binaries
+            )
+            max_r = float(self.max_distance_ly) + 0.01
+            in_r = lambda arr: int(np.sum(np.linalg.norm(self.pos_gl[arr], axis=1) <= max_r)) if arr.size > 0 else 0
+            n_s_ns = in_r(rem_sum.single_ns_indices)
+            n_b_ns = in_r(rem_sum.binary_ns_indices)
+            n_ns = n_s_ns + n_b_ns
+            n_s_bh = in_r(rem_sum.single_bh_indices)
+            n_b_bh = in_r(rem_sum.binary_bh_indices)
+            n_bh = n_s_bh + n_b_bh
+
+            if self.progenitor_filter_mode == "ns":
+                b_txt = (
+                    tr("hud_prog_ns_bin", n=fmt_int(n_ns), s=fmt_int(n_s_ns), b=fmt_int(n_b_ns))
+                    if self.progenitor_include_binaries
+                    else tr("hud_prog_ns", n=fmt_int(n_ns))
+                )
+                b_col = QColor(115, 224, 255) if (n_b_ns > 0 and n_s_ns == 0) else QColor(195, 130, 255)
+            elif self.progenitor_filter_mode == "bh":
+                b_txt = (
+                    tr("hud_prog_bh_bin", n=fmt_int(n_bh), s=fmt_int(n_s_bh), b=fmt_int(n_b_bh))
+                    if self.progenitor_include_binaries
+                    else tr("hud_prog_bh", n=fmt_int(n_bh))
+                )
+                b_col = QColor(255, 138, 72) if (n_b_bh > 0 and n_s_bh == 0) else QColor(255, 92, 132)
+            else:
+                b_txt = tr("hud_prog_both", ns=fmt_int(n_ns), bh=fmt_int(n_bh))
+                if self.progenitor_include_binaries:
+                    b_txt += f"  ({tr('prog_bin_short', b=fmt_int(n_b_ns + n_b_bh))})"
+                b_col = QColor(255, 165, 210)
+            mode_tag = tr("prog_tag_iso") if self.progenitor_isolate else tr("prog_tag_hl")
+            full_b = f"● {b_txt}  ({mode_tag})"
+            painter.setFont(self._font_hud_body)
+            fm = painter.fontMetrics()
+            bw = min(w - 360, max(300, fm.horizontalAdvance(full_b) + 28))
+            painter.setPen(QPen(b_col, 1.1))
+            painter.setBrush(QColor(16, 12, 28, 212))
+            painter.drawRoundedRect(14, 14, bw, 30, 7, 7)
+            painter.setPen(b_col)
+            painter.drawText(24, 33, full_b)
+
     def _draw_spectral_legend_2d(self, painter: QPainter, w: int, h: int) -> None:
+        if self.star_color_mode != "spectral":
+            self._draw_color_mode_legend_2d(painter, w, h)
+            return
+
         items = [
             ("O/B", 16000.0, "B", 5.6),
             ("A", 8800.0, "A", 4.8),
@@ -2251,6 +2979,92 @@ class LocalSpaceGLWidget(QOpenGLWidget):
             painter.setPen(QColor(215, 228, 245))
             x_off = 9 if len(lbl) >= 3 else (7 if len(lbl) == 2 else 4)
             painter.drawText(QPointF(cx - x_off, by + 56), lbl)
+
+    def _draw_color_mode_legend_2d(self, painter: QPainter, w: int, h: int) -> None:
+        """Dynamic bottom-right legend matching active non-spectral 3D color mode."""
+        is_de = get_language() == "de"
+        box_w = 368
+        box_h = 62
+        bx = w - box_w - 14
+        by = h - box_h - 14
+        if bx < 180:
+            return
+
+        painter.setPen(QPen(QColor(65, 125, 190, 120), 1.0))
+        painter.setBrush(QColor(10, 16, 28, 198))
+        painter.drawRoundedRect(bx, by, box_w, box_h, 7, 7)
+
+        painter.setFont(self._font_legend)
+        painter.setPen(QColor(155, 195, 235))
+
+        mode = self.star_color_mode
+        if mode == "speed":
+            painter.drawText(bx + 10, by + 16, tr("legend_mode_speed"))
+            bar_x, bar_y, bar_w, bar_h = bx + 12, by + 24, box_w - 24, 12
+            grad = QLinearGradient(bar_x, bar_y, bar_x + bar_w, bar_y)
+            grad.setColorAt(0.00, QColor(56, 122, 250))
+            grad.setColorAt(0.16, QColor(46, 199, 250))
+            grad.setColorAt(0.34, QColor(61, 235, 143))
+            grad.setColorAt(0.56, QColor(250, 214, 56))
+            grad.setColorAt(0.78, QColor(255, 92, 56))
+            grad.setColorAt(1.00, QColor(255, 235, 245))
+            painter.setPen(QPen(QColor(90, 130, 175, 140), 0.8))
+            painter.setBrush(grad)
+            painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h, 3, 3)
+            painter.setPen(QColor(215, 228, 245))
+            for frac, lbl in [(0.0, "0"), (0.20, "30"), (0.40, "60"), (0.65, "100"), (0.90, "150+ km/s")]:
+                painter.drawText(QPointF(bar_x + frac * (bar_w - 42), by + 53), lbl)
+        elif mode == "population":
+            painter.drawText(bx + 10, by + 16, tr("legend_mode_pop"))
+            entries = [
+                (QColor(92, 173, 255), "Dünne (<50)" if is_de else "Thin (<50)"),
+                (QColor(255, 173, 46), "Dicke (50–180)" if is_de else "Thick (50–180)"),
+                (QColor(255, 61, 112), "Halo (≥180)"),
+                (QColor(78, 92, 118), "Ohne RV" if is_de else "No RV"),
+            ]
+            xs = [bx + 14, bx + 104, bx + 206, bx + 294]
+            cy = by + 39
+            for (qc, txt), x0 in zip(entries, xs):
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qc)
+                painter.drawEllipse(QPointF(x0 + 5, cy), 4.6, 4.6)
+                painter.setPen(QColor(215, 228, 245))
+                painter.drawText(QPointF(x0 + 13, cy + 4), txt)
+        elif mode == "vertical_w":
+            painter.drawText(bx + 10, by + 16, tr("legend_mode_w"))
+            bar_x, bar_y, bar_w, bar_h = bx + 12, by + 24, box_w - 24, 12
+            grad = QLinearGradient(bar_x, bar_y, bar_x + bar_w, bar_y)
+            grad.setColorAt(0.00, QColor(255, 76, 46))
+            grad.setColorAt(0.28, QColor(250, 153, 76))
+            grad.setColorAt(0.50, QColor(220, 224, 235))
+            grad.setColorAt(0.72, QColor(87, 199, 250))
+            grad.setColorAt(1.00, QColor(36, 158, 255))
+            painter.setPen(QPen(QColor(90, 130, 175, 140), 0.8))
+            painter.setBrush(grad)
+            painter.drawRoundedRect(bar_x, bar_y, bar_w, bar_h, 3, 3)
+            painter.setPen(QColor(215, 228, 245))
+            painter.drawText(QPointF(bar_x, by + 53), "−50 km/s (Süd)" if is_de else "−50 km/s (South)")
+            painter.drawText(QPointF(bar_x + bar_w * 0.48, by + 53), "0")
+            painter.drawText(QPointF(bar_x + bar_w - 98, by + 53), "+50 km/s (Nord)" if is_de else "+50 km/s (North)")
+        elif mode == "stream":
+            painter.drawText(bx + 10, by + 16, tr("legend_mode_stream"))
+            entries = [
+                (QColor(255, 173, 46), "Hyaden" if is_de else "Hyades"),
+                (QColor(71, 189, 255), "Plejaden" if is_de else "Pleiades"),
+                (QColor(77, 240, 148), "Ursa Maj."),
+                (QColor(245, 219, 66), "Coma"),
+                (QColor(255, 102, 173), "Herkules" if is_de else "Hercules"),
+                (QColor(255, 66, 77), "Halo"),
+            ]
+            step = (box_w - 20) / float(len(entries))
+            cy = by + 39
+            for i, (qc, txt) in enumerate(entries):
+                x0 = bx + 12 + i * step
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qc)
+                painter.drawEllipse(QPointF(x0 + 4, cy), 4.0, 4.0)
+                painter.setPen(QColor(215, 228, 245))
+                painter.drawText(QPointF(x0 + 11, cy + 4), txt)
 
     # ------------------------------------------------------------------
     # Mouse & Keyboard Interaction + 3D Star Picking
