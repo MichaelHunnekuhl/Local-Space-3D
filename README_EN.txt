@@ -55,8 +55,8 @@ Key capabilities at a glance (v1.2.0):
   Flight) or a 3Dconnexion SpaceMouse (6DOF, Windows).
 - Customizable Galactic reference grid (ring spacing, angular spacing,
   translucent circular disk surface with adjustable transparency & color).
-- Full-GUI native-resolution MP4 video recording and PNG screenshots (both
-  3D viewport and 2D diagram canvas).
+- Full-GUI native-resolution MP4 video recording and PNG screenshots (whole
+  program window and 2D diagram canvas).
 - Bilingual user interface (German and US English), switchable live.
 
 
@@ -366,7 +366,7 @@ Keyboard Flight & Shortcuts:
   Display Radius to 200 ly if set lower).
 - T / V: North Galactic Pole (top view) / Galactic Plane (side view).
 - Ctrl+R: Start / Stop full-GUI MP4 video recording.
-- Ctrl+P: Save 3D viewport screenshot as PNG.
+- Ctrl+P: Save screenshot of the program window as PNG.
 - Ctrl+S / Ctrl+O: Save / Load simulation state (JSON).
 - F11 / Esc: Toggle borderless fullscreen mode (outside fullscreen, Esc
   clears the current star selection and analysis highlights).
@@ -582,8 +582,9 @@ MP4 VIDEO RECORDING AND SCREENSHOTS
   Ctrl+R): Captures the entire native-resolution GUI via asynchronous
   OpenGL PBO readback and ffmpeg H.264 encoding (Real-time 1:1 or Smooth
   25 FPS; default folder: videos\).
-- 3D Screenshot (File > Save 3D Screenshot, Ctrl+P): Saves the 3D viewport
-  as PNG (default folder: screenshots\).
+- Screenshot (File > Save Window Screenshot, Ctrl+P): Saves the whole
+  program window with menu, control panel, 3D view, and status bar as PNG
+  (default folder: screenshots\).
 - Diagram Screenshot ("Screenshot (PNG)" button in the Large Window):
   Saves the pure 2D diagram canvas as PNG (default folder: screenshots\).
 

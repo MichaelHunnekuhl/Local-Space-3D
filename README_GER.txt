@@ -61,7 +61,7 @@ Wichtigste Funktionen im Überblick (v1.2.0):
 - Einstellbares Galaktisches Referenzgitter (Kreisabstand, Winkelabstand,
   durchscheinende Kreisfläche mit einstellbarer Transparenz und Farbe).
 - MP4-Videoaufzeichnung der gesamten GUI in nativer Auflösung sowie
-  PNG-Screenshots (3D-Ansicht und 2D-Diagrammfenster).
+  PNG-Screenshots (gesamtes Programmfenster und 2D-Diagrammfenster).
 - Zweisprachige Benutzeroberfläche (Deutsch & Englisch), live umschaltbar.
 
 
@@ -389,7 +389,7 @@ Tastaturflug & Tastenkürzel:
   Bedarf automatisch auf 200 Lj an).
 - T / V: Galaktischer Nordpol (Draufsicht) / Galaktische Ebene (Seite).
 - Strg+R: MP4-Videoaufzeichnung starten / stoppen.
-- Strg+P: 3D-Screenshot (PNG) speichern.
+- Strg+P: Screenshot des Programmfensters (PNG) speichern.
 - Strg+S / Strg+O: Zustand speichern / laden (JSON).
 - F11 / Esc: Randlosen Vollbildmodus umschalten (außerhalb des Vollbilds
   hebt Esc Auswahl und Analyse-Hervorhebungen auf).
@@ -610,8 +610,9 @@ MP4-VIDEOAUFZEICHNUNG UND SCREENSHOTS
   Videoaufzeichnung starten, Strg+R): Gesamte GUI in nativer Auflösung per
   asynchronem OpenGL-PBO und ffmpeg/H.264 (Echtzeit 1:1 oder Flüssig 25
   FPS; Standardordner: videos\).
-- 3D-Screenshot (Datei > 3D-Screenshot speichern, Strg+P): Speichert die
-  3D-Ansicht als PNG (Standardordner: screenshots\).
+- Screenshot (Datei > Screenshot des Programmfensters speichern, Strg+P):
+  Speichert das gesamte Programmfenster mit Menü, Bedienleiste, 3D-Ansicht
+  und Statuszeile als PNG (Standardordner: screenshots\).
 - Diagramm-Screenshot („Screenshot (PNG)“ im Großen Diagramm-Fenster):
   Speichert den reinen 2D-Diagrammbereich als PNG (Standardordner:
   screenshots\).
