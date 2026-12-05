@@ -691,7 +691,7 @@ class HelpControlsDialog(QDialog):
               <li><b>5 / 4 / 1 / 2 / 3:</b> 200-Lj- / 150-Lj- / 100-Lj-Übersicht / 25-Lj-Nahbereich / 50-Lj-Umgebung</li>
               <li><b>T / V:</b> Galaktischer Nordpol (Draufsicht) / Galaktische Ebene (Seitenansicht)</li>
               <li><b>Strg+R:</b> MP4-Videoaufzeichnung starten / stoppen</li>
-              <li><b>Strg+P:</b> 3D-Screenshot (PNG) speichern</li>
+              <li><b>Strg+P:</b> Screenshot des Programmfensters (PNG) speichern</li>
               <li><b>F11 / Esc:</b> Randlosen Vollbildmodus umschalten</li>
             </ul>
             """
@@ -725,7 +725,7 @@ class HelpControlsDialog(QDialog):
               <li><b>5 / 4 / 1 / 2 / 3:</b> 200 ly / 150 ly / 100 ly Overview / 25 ly Close-Up / 50 ly Region</li>
               <li><b>T / V:</b> North Galactic Pole (Top) / Galactic Plane (Side)</li>
               <li><b>Ctrl+R:</b> Start / Stop MP4 video recording</li>
-              <li><b>Ctrl+P:</b> Save 3D PNG screenshot</li>
+              <li><b>Ctrl+P:</b> Save PNG screenshot of the program window</li>
               <li><b>F11 / Esc:</b> Toggle borderless fullscreen</li>
             </ul>
             """

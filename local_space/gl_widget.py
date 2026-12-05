@@ -66,6 +66,7 @@ from OpenGL.GL import (
     glBufferData,
     glClear,
     glClearColor,
+    glColorMask,
     glCompileShader,
     glCreateProgram,
     glCreateShader,
@@ -1665,7 +1666,15 @@ class LocalSpaceGLWidget(QOpenGLWidget):
         # 8. Selection targeting reticle
         self._draw_selection_reticle(vp, eye, right, up)
 
-        # 9. Non-blocking async PBO video frame capture
+        # 9. Make the frame opaque: blending leaves alpha < 1 at bright stars and glows. The screen
+        #    ignores alpha, but grabs (screenshots) treat such pixels as invalid premultiplied colours
+        #    and showed dark artefacts. Only the alpha channel is cleared; the colours stay unchanged.
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE)
+        glClearColor(0.0, 0.0, 0.0, 1.0)
+        glClear(GL_COLOR_BUFFER_BIT)
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
+
+        # 10. Non-blocking async PBO video frame capture
         if self._video_capture_active:
             self._capture_video_frame_pbo()
 

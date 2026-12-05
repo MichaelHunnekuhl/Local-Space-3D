@@ -2298,7 +2298,8 @@ class MainWindow(QMainWindow):
         default_path = str(self.app_dir / "screenshots" / f"local_space_{ts}.png")
         path, _ = QFileDialog.getSaveFileName(self, tr("dlg_shot_title"), default_path, "PNG (*.png)")
         if path:
-            pix = self.gl_widget.grab()
+            # Entire program window (menu, control panel, 3D view with labels/HUD, status bar)
+            pix = self.grab()
             pix.save(path, "PNG")
             self.statusBar().showMessage(tr("dlg_shot_saved", path=path), 4000)
 
